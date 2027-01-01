@@ -1451,17 +1451,10 @@ export class LunarPoolGame {
       this.elBtnReplayStage.textContent = 'REMATCH';
       this.loadStage(0, false);
     } else if (idx === 1) {
-      if (this.onlineMatchActive) {
-        this.mp.disconnect(true);
-        this.onlineMatchActive = false;
-      }
-      this.peerDisconnectedInMatch = false;
-      this.startRoguelikeRun();
-    } else if (idx === 2) {
       this.rogue.active = false;
       this.refreshOnlineLobbyUI();
       this.elOverlayOnline.classList.add('visible');
-    } else if (idx === 3) {
+    } else if (idx === 2) {
       this.elOverlayStages.classList.add('visible');
     }
   }
