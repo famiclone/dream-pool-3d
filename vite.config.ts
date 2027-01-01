@@ -1,0 +1,14 @@
+import { defineConfig } from 'vite';
+
+const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1];
+
+export default defineConfig({
+  base: repoName ? `/${repoName}/` : './',
+  server: {
+    port: 5173,
+    open: false,
+  },
+  build: {
+    target: 'es2022',
+  },
+});

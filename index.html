@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DREAM POOL 3D</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <div id="ui-root" class="ui-root vhs-composited">
+      <!-- Minimal VCR Camcorder On-Screen Display: Single 3x PLAY / PAUSE Status -->
+      <div id="vhs-frame" class="vhs-osd-layer">
+        <div class="osd-block top-left">
+          <button id="osd-status" class="osd-status-badge hidden" title="Pause / Resume (P / Esc)">PLAY</button>
+        </div>
+
+        <div id="osd-online-hud" class="osd-block top-right hidden">
+          <div class="osd-online-score">
+            <span id="osd-p1-score" class="osd-player-tag">P1 00</span>
+            <span class="osd-score-sep">:</span>
+            <span id="osd-p2-score" class="osd-player-tag">00 P2</span>
+          </div>
+          <div id="osd-online-sub" class="osd-online-sub">YOU P1 // ROOM -----</div>
+        </div>
+
+        <!-- Hidden camcorder zoom refs kept detached from HUD text -->
+        <div id="vhs-zoom-osd" class="hidden">
+          <span id="vhs-zoom-marker"></span>
+          <span id="vhs-zoom-val"></span>
+        </div>
+      </div>
+
+      <!-- Start Menu Overlay: Top-Left VCR OSD Title + Vertical List (No Card Box) -->
+      <div id="overlay-menu" class="overlay vcr-main-menu visible">
+        <div id="main-menu-content" class="vcr-left-menu">
+          <h1 class="vcr-main-title">DREAM POOL 3D</h1>
+          <div class="vcr-menu-list" id="main-menu-list">
+            <button id="btn-play" class="vcr-menu-item selected" data-menu-idx="0">PLAY</button>
+            <button id="btn-menu-online" class="vcr-menu-item" data-menu-idx="1">ONLINE</button>
+            <button id="btn-menu-stages" class="vcr-menu-item" data-menu-idx="2">CHANNELS</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Online 1v1 P2P Lobby Overlay -->
+      <div id="overlay-online" class="overlay">
+        <div class="menu-card online-card">
+          <div class="stages-header">
+            <h2>ONLINE 1V1 // P2P DUEL</h2>
+            <button id="btn-close-online" class="osd-btn">[CLOSE X]</button>
+          </div>
+
+          <div class="online-channel-row">
+            <span class="online-label">CHANNEL</span>
+            <div class="online-ch-picker">
+              <button id="btn-online-prev-ch" class="osd-btn">◀</button>
+              <span id="online-channel-name" class="online-ch-val">CH01 CLASSIC</span>
+              <button id="btn-online-next-ch" class="osd-btn">▶</button>
+            </div>
+          </div>
+
+          <div class="online-host-box">
+            <div class="online-row-between">
+              <button id="btn-host-room" class="primary-btn">HOST ROOM</button>
+              <span id="online-room-code" class="online-room-code">-----</span>
+            </div>
+            <div id="online-share-actions" class="online-share-row hidden">
+              <button id="btn-copy-code" class="secondary-btn">COPY CODE</button>
+              <button id="btn-copy-link" class="secondary-btn">COPY LINK</button>
+            </div>
+          </div>
+
+          <div class="online-join-row">
+            <input
+              id="online-code-input"
+              class="online-code-input"
+              type="text"
+              maxlength="5"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              placeholder="CODE"
+            />
+            <button id="btn-join-room" class="primary-btn">JOIN ▸</button>
+          </div>
+
+          <div id="online-status" class="online-status">READY // CREATE OR ENTER 5-CHAR CODE</div>
+        </div>
+      </div>
+
+      <!-- Pause Overlay -->
+      <div id="overlay-pause" class="overlay">
+        <div class="menu-card pause-card">
+          <div class="eyebrow">VCR STILL FRAME // HI-8</div>
+          <h2 class="title pause-title">PAUSE <span>❚❚</span></h2>
+          <p class="subtitle" id="pause-subtitle">
+            POOLROOMS // CLASSIC
+          </p>
+          <div class="menu-actions">
+            <button id="btn-resume" class="primary-btn"><span>PLAY ▸</span></button>
+            <button id="btn-pause-restart" class="secondary-btn"><span>RETRY</span></button>
+            <button id="btn-pause-stages" class="secondary-btn"><span>CHANNELS</span></button>
+            <button id="btn-pause-menu" class="secondary-btn"><span>MENU</span></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Stage Selector Overlay -->
+      <div id="overlay-stages" class="overlay">
+        <div class="stages-card">
+          <div class="stages-header">
+            <h2>SELECT CHANNEL // CH01–CH10</h2>
+            <button id="btn-close-stages" class="osd-btn">[CLOSE X]</button>
+          </div>
+          <div id="stages-grid" class="stages-grid"></div>
+        </div>
+      </div>
+
+      <!-- Stage Clear Overlay -->
+      <div id="overlay-clear" class="overlay">
+        <div class="result-card">
+          <div class="eyebrow" id="clear-eyebrow">CHANNEL CLEARED</div>
+          <h2 id="clear-title">AREA QUIET</h2>
+          <div class="result-stats" id="clear-stats"></div>
+          <div class="menu-actions">
+            <button id="btn-next-stage" class="primary-btn">NEXT CH ▸</button>
+            <button id="btn-replay-stage" class="secondary-btn">REPLAY</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Game Over Overlay -->
+      <div id="overlay-gameover" class="overlay">
+        <div class="result-card danger">
+          <div class="eyebrow">NO SIGNAL // END OF TAPE</div>
+          <h2>STOP ■</h2>
+          <div class="result-stats" id="gameover-stats"></div>
+          <div class="menu-actions">
+            <button id="btn-retry-stage" class="primary-btn">PLAY AGAIN</button>
+            <button id="btn-back-menu" class="secondary-btn">MENU</button>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

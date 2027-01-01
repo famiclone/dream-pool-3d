@@ -1,0 +1,274 @@
+/* ==========================================================================
+   Effects Library Stylesheet (src/effects/effects.css)
+   ========================================================================== */
+
+/* Effect: vhs-text-glitch (inspired by Derek Palladino @derekjp pen/jWNazq)
+   Combines rapid CRT phosphor flicker, horizontal slice cloning/tearing,
+   and sudden vertical/horizontal font stretching (scaleY / scaleX / skewX). */
+
+.fx-vhs-host {
+  position: relative;
+  display: inline-block;
+  will-change: transform, opacity;
+  transform-origin: center center;
+}
+
+/* Block-level titles/eyebrows preserve centering while hosting absolute slice clones */
+h1.fx-vhs-host,
+h2.fx-vhs-host,
+div.fx-vhs-host,
+p.fx-vhs-host {
+  display: block;
+}
+
+.fx-vhs-active .fx-vhs-host {
+  animation:
+    fx-vhs-flicker 2.9s infinite steps(1, end),
+    fx-vhs-base-jitter 3.7s infinite steps(1, end);
+}
+
+/* Stagger secondary elements so everything doesn't stretch on the exact same frame */
+.fx-vhs-active .fx-vhs-host[data-fx-tier='subtle'] {
+  animation:
+    fx-vhs-flicker-subtle 3.4s infinite steps(1, end),
+    fx-vhs-base-jitter-subtle 4.3s infinite steps(1, end);
+}
+
+/* Cloned overlay slices created dynamically by VhsTextGlitchEffect */
+.fx-vhs-clone {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+  will-change: transform, clip-path, opacity;
+}
+
+.fx-vhs-active .fx-vhs-clone.slice-a {
+  opacity: 0.9;
+  text-shadow: -2px 0 rgba(218, 72, 72, 0.78), 1px 0 rgba(95, 222, 214, 0.45);
+  animation: fx-vhs-slice-a 2.1s infinite steps(1, end);
+}
+
+.fx-vhs-active .fx-vhs-clone.slice-b {
+  opacity: 0.88;
+  text-shadow: 2px 0 rgba(95, 222, 214, 0.82), -1px 0 rgba(235, 198, 112, 0.5);
+  animation: fx-vhs-slice-b 2.6s infinite steps(1, end);
+}
+
+/* Stochastic JS-triggered intense font-stretch & tracking-jerk bursts */
+.fx-vhs-active .fx-vhs-host.is-stretching-y {
+  transform: scale(0.96, var(--fx-stretch-y, 1.95)) skewX(var(--fx-skew-x, -16deg))
+    translate3d(var(--fx-shift-x, -3px), var(--fx-shift-y, 1px), 0) !important;
+  filter: brightness(1.22);
+}
+
+.fx-vhs-active .fx-vhs-host.is-stretching-x {
+  transform: scale(var(--fx-stretch-x, 1.24), 0.58) skewX(var(--fx-skew-x, 22deg))
+    translate3d(var(--fx-shift-x, 5px), 0, 0) !important;
+  letter-spacing: 0.18em;
+}
+
+.fx-vhs-active .fx-vhs-host.is-blinking {
+  opacity: 0.18 !important;
+}
+
+/* Stepped CRT phosphor flicker */
+@keyframes fx-vhs-flicker {
+  0%, 100% { opacity: 1; }
+  7% { opacity: 0.72; }
+  8% { opacity: 1; }
+  29% { opacity: 0.35; }
+  30% { opacity: 0.96; }
+  31% { opacity: 0.52; }
+  32% { opacity: 1; }
+  64% { opacity: 0.84; }
+  65% { opacity: 1; }
+  86% { opacity: 0.24; }
+  87% { opacity: 1; }
+}
+
+@keyframes fx-vhs-flicker-subtle {
+  0%, 100% { opacity: 1; }
+  18% { opacity: 0.68; }
+  19% { opacity: 1; }
+  57% { opacity: 0.42; }
+  58% { opacity: 1; }
+  91% { opacity: 0.76; }
+  92% { opacity: 1; }
+}
+
+/* Stepped base font-stretch & VHS pause head twitch */
+@keyframes fx-vhs-base-jitter {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) skewX(0deg);
+  }
+  9% {
+    transform: translate3d(-3px, 0, 0) scale(1.02, 1.42) skewX(-12deg);
+  }
+  10% {
+    transform: translate3d(4px, -1px, 0) scale(1.12, 0.74) skewX(15deg);
+  }
+  11% {
+    transform: translate3d(0, 0, 0) scale(1, 1) skewX(0deg);
+  }
+  41% {
+    transform: translate3d(2px, 1px, 0) scale(0.98, 1.85) skewX(24deg);
+  }
+  42% {
+    transform: translate3d(-5px, 0, 0) scale(1.18, 0.62) skewX(-18deg);
+  }
+  43% {
+    transform: translate3d(0, 0, 0) scale(1, 1) skewX(0deg);
+  }
+  73% {
+    transform: translate3d(-2px, -1px, 0) scale(1.06, 1.32) skewX(-8deg);
+  }
+  74% {
+    transform: translate3d(0, 0, 0) scale(1, 1) skewX(0deg);
+  }
+}
+
+@keyframes fx-vhs-base-jitter-subtle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1) skewX(0deg);
+  }
+  23% {
+    transform: translate3d(-2px, 0, 0) scale(1.03, 1.24) skewX(-9deg);
+  }
+  24% {
+    transform: translate3d(2px, 0, 0) scale(1.05, 0.84) skewX(7deg);
+  }
+  25% {
+    transform: translate3d(0, 0, 0) scale(1, 1) skewX(0deg);
+  }
+  68% {
+    transform: translate3d(3px, -1px, 0) scale(0.99, 1.36) skewX(11deg);
+  }
+  69% {
+    transform: translate3d(0, 0, 0) scale(1, 1) skewX(0deg);
+  }
+}
+
+/* Horizontal sliced clone band tearing */
+@keyframes fx-vhs-slice-a {
+  0%, 100% {
+    clip-path: inset(12% 0 68% 0);
+    transform: translate3d(-3px, 0, 0) skewX(-4deg);
+  }
+  12% {
+    clip-path: inset(58% 0 18% 0);
+    transform: translate3d(6px, -1px, 0) scale(1.08, 1.25) skewX(16deg);
+  }
+  14% {
+    clip-path: inset(95% 0 0% 0);
+    transform: translate3d(0, 0, 0);
+  }
+  38% {
+    clip-path: inset(26% 0 46% 0);
+    transform: translate3d(-7px, 1px, 0) scale(1.04, 1.5) skewX(-22deg);
+  }
+  40% {
+    clip-path: inset(0% 0 96% 0);
+    transform: translate3d(0, 0, 0);
+  }
+  67% {
+    clip-path: inset(70% 0 8% 0);
+    transform: translate3d(5px, 0, 0) skewX(12deg);
+  }
+  70% {
+    clip-path: inset(0% 0 100% 0);
+    transform: translate3d(0, 0, 0);
+  }
+  88% {
+    clip-path: inset(8% 0 62% 0);
+    transform: translate3d(-5px, 0, 0) scale(1.14, 0.78) skewX(-14deg);
+  }
+}
+
+@keyframes fx-vhs-slice-b {
+  0%, 100% {
+    clip-path: inset(64% 0 14% 0);
+    transform: translate3d(3px, 0, 0) skewX(3deg);
+  }
+  19% {
+    clip-path: inset(15% 0 58% 0);
+    transform: translate3d(-6px, 1px, 0) scale(1.05, 1.35) skewX(-18deg);
+  }
+  22% {
+    clip-path: inset(0% 0 100% 0);
+    transform: translate3d(0, 0, 0);
+  }
+  51% {
+    clip-path: inset(42% 0 30% 0);
+    transform: translate3d(8px, -1px, 0) scale(1.16, 0.72) skewX(25deg);
+  }
+  54% {
+    clip-path: inset(100% 0 0% 0);
+    transform: translate3d(0, 0, 0);
+  }
+  79% {
+    clip-path: inset(20% 0 54% 0);
+    transform: translate3d(-4px, 0, 0) skewX(-10deg);
+  }
+  82% {
+    clip-path: inset(0% 0 100% 0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* ==========================================================================
+   Effect: handheld-vhs-camcorder — Hi-8 Viewfinder Motorized Zoom Bar OSD
+   ========================================================================== */
+.vhs-zoom-osd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 19px;
+  letter-spacing: 0.1em;
+  color: #f3f6ff;
+  opacity: 0;
+  margin-bottom: 4px;
+  transition: opacity 0.14s steps(2, end);
+  pointer-events: none;
+}
+
+.vhs-zoom-osd.visible {
+  opacity: 1;
+}
+
+.vhs-zoom-track {
+  position: relative;
+  width: 82px;
+  height: 7px;
+  border-left: 1.5px solid rgba(239, 233, 220, 0.82);
+  border-right: 1.5px solid rgba(239, 233, 220, 0.82);
+}
+
+.vhs-zoom-track::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: rgba(239, 233, 220, 0.55);
+  transform: translateY(-50%);
+}
+
+.vhs-zoom-marker {
+  position: absolute;
+  top: -2px;
+  width: 5px;
+  height: 11px;
+  background: #efe9dc;
+  box-shadow: 0 0 5px rgba(0, 0, 0, 0.6);
+  transform: translateX(-50%);
+}
+
+.vhs-zoom-val {
+  min-width: 30px;
+  text-align: right;
+  font-weight: 600;
+}
+

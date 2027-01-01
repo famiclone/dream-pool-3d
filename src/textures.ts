@@ -1,0 +1,653 @@
+import * as THREE from 'three';
+import type { BiomeId, SurfaceStyle, TableTheme } from './types';
+
+/** One texture repeat spans 6.40 world units (8x8 tiles -> 0.80 world units per tile). */
+export const WORLD_UV_SCALE = 1 / 6.4;
+
+export const BALL_COLORS: Record<number, string> = {
+  0: '#f0ebe0',
+  1: '#d9b54e',
+  2: '#3f739e',
+  3: '#c2524a',
+  4: '#735894',
+  5: '#cf773e',
+  6: '#43856d',
+  7: '#964959',
+  8: '#292725',
+  9: '#d9b54e',
+  10: '#3f739e',
+  11: '#c2524a',
+  12: '#735894',
+};
+
+export function createBallTexture(num: number): THREE.CanvasTexture {
+  const width = 512;
+  const height = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+
+  const baseColor = BALL_COLORS[num] ?? '#7aa3a3';
+
+  if (num === 0) {
+    ctx.fillStyle = '#ede6d6';
+    ctx.fillRect(0, 0, width, height);
+
+    const grad = ctx.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, 'rgba(130, 116, 92, 0.18)');
+    grad.addColorStop(0.5, 'rgba(255, 250, 240, 0.0)');
+    grad.addColorStop(1, 'rgba(105, 92, 72, 0.22)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    // Subtle dark ring around cue dots so white cue ball reads crisply even on white tiles
+    for (const [dx, dy] of [
+      [width * 0.25, height * 0.5],
+      [width * 0.75, height * 0.5],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(dx, dy, 11, 0, Math.PI * 2);
+      ctx.fillStyle = '#a8443e';
+      ctx.fill();
+    }
+  } else {
+    const isStripe = num >= 9;
+    if (isStripe) {
+      ctx.fillStyle = '#ede6d6';
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = baseColor;
+      ctx.fillRect(0, height * 0.22, width, height * 0.56);
+    } else {
+      ctx.fillStyle = baseColor;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    const grad = ctx.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, 'rgba(255,250,235,0.2)');
+    grad.addColorStop(0.5, 'rgba(255,255,255,0)');
+    grad.addColorStop(1, 'rgba(20,16,12,0.32)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.fillStyle = 'rgba(245, 236, 215, 0.05)';
+    for (let i = 0; i < 220; i++) {
+      ctx.fillRect(Math.random() * width, Math.random() * height, 2, 2);
+    }
+
+    for (const cx of [width * 0.25, width * 0.75]) {
+      const cy = height * 0.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+      ctx.fillStyle = '#efe9dc';
+      ctx.fill();
+
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = num === 8 ? '#b3a386' : 'rgba(35, 28, 20, 0.28)';
+      ctx.stroke();
+
+      ctx.fillStyle = '#201a14';
+      ctx.font = 'bold 39px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(num), cx, cy + 2);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+export function createSurfaceTexture(
+  surface: SurfaceStyle,
+  baseHex: string,
+  groutHex: string
+): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, size, size);
+
+  if (surface === 'tile_wet' || surface === 'tile_dry') {
+    // 8x8 crisp glazed ceramic pool tiles per 6.40 world units -> 0.80 world units per tile
+    const cells = 8;
+    const step = size / cells;
+
+    for (let y = 0; y < cells; y++) {
+      for (let x = 0; x < cells; x++) {
+        const px = x * step;
+        const py = y * step;
+        // Subtle natural kiln variation between tiles
+        const delta = (Math.random() - 0.5) * 22;
+        ctx.fillStyle =
+          delta >= 0
+            ? `rgba(255, 255, 252, ${delta / 180})`
+            : `rgba(38, 74, 78, ${Math.abs(delta) / 170})`;
+        ctx.fillRect(px + 2, py + 2, step - 4, step - 4);
+
+        // Subtle glazed ceramic pillow highlight & shadow edge on each individual tile
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.fillRect(px + 3, py + 3, step - 6, 3);
+        ctx.fillRect(px + 3, py + 3, 3, step - 6);
+
+        ctx.fillStyle = 'rgba(32, 58, 62, 0.14)';
+        ctx.fillRect(px + 3, py + step - 6, step - 6, 3);
+        ctx.fillRect(px + step - 6, py + 3, 3, step - 6);
+      }
+    }
+
+    // Distinct cement/aqua grout joints so the tile grid reads clearly everywhere
+    ctx.strokeStyle = groutHex;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = 4.5;
+    for (let i = 0; i <= cells; i++) {
+      const p = i * step;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+
+    if (surface === 'tile_wet') {
+      // Soft wet water caustics ripples across glazed tiles
+      ctx.globalAlpha = 0.2;
+      ctx.strokeStyle = '#eefdfd';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 14; i++) {
+        const cx = Math.random() * size;
+        const cy = Math.random() * size;
+        const r = 24 + Math.random() * 64;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, r, r * 0.58, Math.random() * Math.PI, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+  } else if (surface === 'carpet') {
+    const img = ctx.getImageData(0, 0, size, size);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const px = (i / 4) % size;
+      const py = Math.floor(i / 4 / size);
+      const weave = ((px + py) % 4 < 2 ? 7 : -6) + (Math.random() - 0.5) * 22;
+      d[i] = Math.max(0, Math.min(255, d[i] + weave));
+      d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + weave * 0.92));
+      d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + weave * 0.72));
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // Subtle carpet tile grid seams + damp stains
+    ctx.strokeStyle = 'rgba(65, 52, 22, 0.22)';
+    ctx.lineWidth = 2;
+    const step = size / 4;
+    for (let i = 0; i <= 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * step, 0);
+      ctx.lineTo(i * step, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, i * step);
+      ctx.lineTo(size, i * step);
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < 6; i++) {
+      const gx = Math.random() * size;
+      const gy = Math.random() * size;
+      const gr = 45 + Math.random() * 88;
+      const grad = ctx.createRadialGradient(gx, gy, 4, gx, gy, gr);
+      grad.addColorStop(0, 'rgba(60, 48, 20, 0.18)');
+      grad.addColorStop(1, 'rgba(60, 48, 20, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (surface === 'terrazzo') {
+    const cells = 4;
+    const step = size / cells;
+    for (let y = 0; y < cells; y++) {
+      for (let x = 0; x < cells; x++) {
+        ctx.fillStyle = (x + y) % 2 === 0 ? 'rgba(255,250,248,0.12)' : 'rgba(20,25,32,0.1)';
+        ctx.fillRect(x * step, y * step, step, step);
+      }
+    }
+    ctx.strokeStyle = 'rgba(35, 40, 48, 0.42)';
+    ctx.lineWidth = 3;
+    for (let i = 0; i <= cells; i++) {
+      const p = i * step;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+    const flecks = ['#d9b8bf', '#9fc2bb', '#f0eadf', '#595f68'];
+    for (let i = 0; i < 650; i++) {
+      ctx.fillStyle = flecks[i % flecks.length];
+      ctx.globalAlpha = 0.25 + Math.random() * 0.25;
+      ctx.fillRect(
+        Math.random() * size,
+        Math.random() * size,
+        3 + Math.random() * 4,
+        2 + Math.random() * 4
+      );
+    }
+    ctx.globalAlpha = 1;
+  } else if (surface === 'concrete') {
+    const img = ctx.getImageData(0, 0, size, size);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const n = (Math.random() - 0.5) * 24;
+      d[i] = Math.max(0, Math.min(255, d[i] + n));
+      d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + n));
+      d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + n));
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // Formwork concrete slab joints
+    const cells = 4;
+    const step = size / cells;
+    ctx.strokeStyle = 'rgba(22, 24, 26, 0.45)';
+    ctx.lineWidth = 3.5;
+    for (let i = 0; i <= cells; i++) {
+      const p = i * step;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+  } else {
+    // Marble / stone slabs (4x4 slabs per 6.4 units)
+    const cells = 4;
+    const step = size / cells;
+    ctx.strokeStyle = groutHex;
+    ctx.globalAlpha = 0.22;
+    for (let i = 0; i < 18; i++) {
+      ctx.lineWidth = 1.5 + Math.random() * 3.5;
+      ctx.beginPath();
+      const y0 = Math.random() * size;
+      ctx.moveTo(0, y0);
+      ctx.bezierCurveTo(
+        size * 0.33,
+        y0 + (Math.random() - 0.5) * 90,
+        size * 0.66,
+        y0 + (Math.random() - 0.5) * 90,
+        size,
+        y0 + (Math.random() - 0.5) * 70
+      );
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 0.48;
+    ctx.lineWidth = 3;
+    for (let i = 0; i <= cells; i++) {
+      const p = i * step;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/**
+ * Underwater refracted ceramic tile texture with wavy grout lines and caustics
+ * matching Poolrooms deep emerald-turquoise water floors.
+ */
+export function createUnderwaterTileTexture(
+  waterTintHex = '#1b7a76',
+  groutHex = '#093838'
+): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = waterTintHex;
+  ctx.fillRect(0, 0, size, size);
+
+  const cells = 8;
+  const step = size / cells;
+
+  // Subtle per-tile shading underwater
+  for (let y = 0; y < cells; y++) {
+    for (let x = 0; x < cells; x++) {
+      const d = (Math.random() - 0.5) * 20;
+      ctx.fillStyle =
+        d >= 0 ? `rgba(180, 255, 248, ${d / 220})` : `rgba(4, 32, 34, ${Math.abs(d) / 190})`;
+      ctx.fillRect(x * step, y * step, step, step);
+    }
+  }
+
+  // Wavy refracted grout grid (periodic over 0..size so texture tiles seamlessly!)
+  ctx.strokeStyle = groutHex;
+  ctx.lineWidth = 4.2;
+  ctx.globalAlpha = 0.78;
+  const samples = 64;
+  for (let i = 0; i <= cells; i++) {
+    const base = i * step;
+    // Vertical wavy line
+    ctx.beginPath();
+    for (let s = 0; s <= samples; s++) {
+      const t = s / samples;
+      const py = t * size;
+      const wave =
+        Math.sin(t * Math.PI * 6 + i * 1.1) * 4.2 +
+        Math.cos(t * Math.PI * 10 - i * 0.7) * 2.1;
+      const px = base + wave;
+      if (s === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // Horizontal wavy line
+    ctx.beginPath();
+    for (let s = 0; s <= samples; s++) {
+      const t = s / samples;
+      const px = t * size;
+      const wave =
+        Math.sin(t * Math.PI * 6 - i * 0.9) * 4.2 +
+        Math.cos(t * Math.PI * 10 + i * 1.3) * 2.1;
+      const py = base + wave;
+      if (s === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+
+  // Dark & bright cellular refraction caustics ripples
+  ctx.globalAlpha = 0.22;
+  ctx.strokeStyle = '#9ff7f2';
+  ctx.lineWidth = 2.5;
+  for (let i = 0; i < 22; i++) {
+    const cx = Math.random() * size;
+    const cy = Math.random() * size;
+    const r = 18 + Math.random() * 48;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, r, r * 0.65, Math.random() * Math.PI, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.globalAlpha = 0.24;
+  ctx.strokeStyle = '#062628';
+  ctx.lineWidth = 2.2;
+  for (let i = 0; i < 18; i++) {
+    const cx = Math.random() * size;
+    const cy = Math.random() * size;
+    const r = 16 + Math.random() * 42;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, r, r * 0.6, Math.random() * Math.PI, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** Procedural 6-panel colorful striped inflatable beach ball texture. */
+export function createBeachBallTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const panels = ['#e84a43', '#f4f2ec', '#2c6ec9', '#f2c938', '#f4f2ec', '#2fa866'];
+  const pw = w / panels.length;
+  panels.forEach((col, i) => {
+    ctx.fillStyle = col;
+    ctx.fillRect(i * pw, 0, pw + 1, h);
+  });
+
+  // White polar caps
+  ctx.fillStyle = '#f5f4ef';
+  ctx.fillRect(0, 0, w, 16);
+  ctx.fillRect(0, h - 16, w, 16);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Procedural circular drain grate texture (water drain slots / HVAC louvers / storm grate). */
+export function createDrainGrateTexture(biome: BiomeId): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  // Dark sump background
+  ctx.fillStyle = biome === 'poolrooms' ? '#0b2226' : '#0b0d0e';
+  ctx.fillRect(0, 0, size, size);
+
+  // Metallic plate disc
+  const metalHex =
+    biome === 'level0'
+      ? '#7a633b'
+      : biome === 'parking'
+        ? '#454a4e'
+        : biome === 'mall'
+          ? '#7c7874'
+          : '#9eb0b3';
+
+  ctx.beginPath();
+  ctx.arc(c, c, c - 6, 0, Math.PI * 2);
+  ctx.fillStyle = metalHex;
+  ctx.fill();
+
+  // Cut out dark drainage slots / perforations
+  ctx.fillStyle = biome === 'poolrooms' ? '#081b1f' : '#090a0b';
+
+  if (biome === 'poolrooms' || biome === 'corridor' || biome === 'dreamcore') {
+    // Classic round shower/pool floor drain: concentric slotted rings + center screw boss
+    for (const r of [42, 74, 102]) {
+      const slots = r === 42 ? 6 : r === 74 ? 10 : 14;
+      for (let i = 0; i < slots; i++) {
+        const a0 = (i / slots) * Math.PI * 2 + 0.08;
+        const a1 = ((i + 0.62) / slots) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(c, c, r + 8, a0, a1);
+        ctx.arc(c, c, r - 8, a1, a0, true);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    // Center screw head
+    ctx.beginPath();
+    ctx.arc(c, c, 15, 0, Math.PI * 2);
+    ctx.fillStyle = '#738588';
+    ctx.fill();
+    ctx.fillStyle = '#243033';
+    ctx.fillRect(c - 9, c - 2, 18, 4);
+  } else {
+    // Parallel heavy storm-drain / HVAC vent bars
+    for (let y = 34; y <= size - 46; y += 26) {
+      ctx.fillRect(28, y, size - 56, 14);
+    }
+    // Crossbar stiffener
+    ctx.fillStyle = metalHex;
+    ctx.fillRect(c - 7, 16, 14, size - 32);
+  }
+
+  // Outer shadow ring
+  ctx.beginPath();
+  ctx.arc(c, c, c - 10, 0, Math.PI * 2);
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Wall cladding for non-tiled biomes (Backrooms Level 0 wallpaper, Parking concrete, Mall plaster). */
+export function createWallTexture(theme: TableTheme): THREE.CanvasTexture {
+  // Tiled biomes reuse exact world-aligned surface tile texture for 100% unity!
+  if (
+    theme.biome === 'poolrooms' ||
+    theme.biome === 'corridor' ||
+    theme.biome === 'dreamcore'
+  ) {
+    return createSurfaceTexture('tile_dry', theme.rail, theme.feltGlow);
+  }
+  if (theme.biome === 'mall') {
+    return createSurfaceTexture(theme.surface, theme.rail, theme.feltGlow);
+  }
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  if (theme.biome === 'level0') {
+    ctx.fillStyle = '#c9b870';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = 'rgba(145, 128, 56, 0.25)';
+    for (let x = 0; x < size; x += 64) {
+      ctx.fillRect(x, 0, 16, size);
+      ctx.fillRect(x + 32, 0, 6, size);
+    }
+    ctx.strokeStyle = 'rgba(115, 98, 38, 0.18)';
+    ctx.lineWidth = 3;
+    for (let y = 32; y < size; y += 64) {
+      for (let x = 32; x < size; x += 64) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - 14);
+        ctx.lineTo(x + 11, y);
+        ctx.lineTo(x, y + 14);
+        ctx.lineTo(x - 11, y);
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+  } else {
+    // Parking concrete wall
+    return createSurfaceTexture('concrete', theme.rail, theme.feltGlow);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+export function createEnvTexture(
+  renderer: THREE.WebGLRenderer,
+  theme?: TableTheme
+): THREE.Texture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const top = theme?.bgColor ?? '#b3d2d4';
+  const bottom =
+    theme?.biome === 'parking' || theme?.biome === 'mall' ? '#202630' : '#5f7d7e';
+
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, top);
+  bg.addColorStop(0.5, theme?.ambientColor ?? '#d0e8e8');
+  bg.addColorStop(0.55, bottom);
+  bg.addColorStop(1, '#26292c');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.fillStyle = theme?.lightColor ?? '#ffffff';
+  ctx.globalAlpha = 0.85;
+  for (const s of [
+    { x: 110, y: 38, rw: 140, rh: 18 },
+    { x: 340, y: 46, rw: 130, rh: 16 },
+    { x: 240, y: 84, rw: 200, rh: 12 },
+  ]) {
+    ctx.fillRect(s.x - s.rw / 2, s.y - s.rh / 2, s.rw, s.rh);
+  }
+  ctx.globalAlpha = 1;
+
+  const equirect = new THREE.CanvasTexture(canvas);
+  equirect.mapping = THREE.EquirectangularReflectionMapping;
+  equirect.colorSpace = THREE.SRGBColorSpace;
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envRT = pmrem.fromEquirectangular(equirect);
+  equirect.dispose();
+  pmrem.dispose();
+  return envRT.texture;
+}
+
+export function createCueTexture(): THREE.CanvasTexture {
+  const w = 64;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const shaft = ctx.createLinearGradient(0, 0, 0, h);
+  shaft.addColorStop(0.0, '#4f8c94'); // chalk tip
+  shaft.addColorStop(0.025, '#e8dfd0'); // bone ferrule
+  shaft.addColorStop(0.04, '#d4b48a'); // maple shaft
+  shaft.addColorStop(0.5, '#b0875b');
+  shaft.addColorStop(0.52, '#b89652'); // brass joint
+  shaft.addColorStop(0.55, '#b89652');
+  shaft.addColorStop(0.56, '#4a3320'); // walnut butt
+  shaft.addColorStop(0.76, '#332114');
+  shaft.addColorStop(0.89, '#4a3320');
+  shaft.addColorStop(0.91, '#b89652');
+  shaft.addColorStop(0.94, '#382517');
+  shaft.addColorStop(1.0, '#211811');
+  ctx.fillStyle = shaft;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.fillStyle = 'rgba(35, 20, 8, 0.16)';
+  for (let x = 4; x < w; x += 8) {
+    ctx.fillRect(x, 22, 1.5, h - 40);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}

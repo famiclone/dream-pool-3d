@@ -1,0 +1,572 @@
+@font-face {
+  font-family: 'VCR OSD Mono';
+  src: url('/fonts/VCR_OSD_MONO.ttf') format('truetype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg-deep: #0b1942;
+  --osd-white: #f3f6ff;
+  --osd-dim: rgba(232, 239, 255, 0.74);
+  --osd-yellow: #ffe27a;
+  --osd-red: #ff645c;
+  --vcr-blue-panel: rgba(12, 31, 88, 0.72);
+  --vcr-blue-strong: rgba(10, 26, 76, 0.86);
+  --font-vcr: 'VCR OSD Mono', 'VT323', monospace;
+  --osd-shadow:
+    0.125rem 0.125rem 0 rgba(0, 0, 0, 0.94),
+    -0.0625rem -0.0625rem 0 rgba(0, 0, 0, 0.86),
+    0.0625rem -0.0625rem 0 rgba(0, 0, 0, 0.86),
+    -0.0625rem 0.0625rem 0 rgba(0, 0, 0, 0.86),
+    0 0 0.4375rem rgba(200, 224, 255, 0.34);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* Proportional root scale: 1rem = 16px at 1440×900, scaling smoothly with both width and height */
+html {
+  font-size: clamp(3.5px, min(1.11111vw, 1.77778vh), 64px);
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-deep);
+  color: var(--osd-white);
+  font-family: var(--font-vcr);
+  text-transform: uppercase;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-font-smoothing: none;
+}
+
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* When VHS composite mode is active, UI DOM remains 100% interactive (clicks, hovers, sliders)
+   at opacity 0 while VhsUiCompositorEffect feeds all OSD & Menu fonts directly into the WebGL VHS shader. */
+.ui-root.vhs-composited {
+  opacity: 0;
+}
+
+/* ==========================================================================
+   VCR Camcorder On-Screen Display (OSD)
+   ========================================================================== */
+.vhs-osd-layer {
+  position: fixed;
+  inset: 1.75rem 2.375rem;
+  pointer-events: none;
+  z-index: 15;
+  text-shadow: var(--osd-shadow);
+}
+
+.osd-block {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.osd-block.top-left {
+  top: 0;
+  left: 0;
+  align-items: flex-start;
+}
+
+.osd-block.top-right {
+  top: 0;
+  right: 0;
+  align-items: flex-end;
+  text-align: right;
+}
+
+/* Single Proportional 6x VCR Status Readout: PLAY / WAIT / PAUSE / REW */
+.osd-status-badge {
+  pointer-events: auto;
+  background: transparent;
+  border: none;
+  font-family: var(--font-vcr);
+  font-size: 7.875rem;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  color: var(--osd-white);
+  text-shadow: var(--osd-shadow);
+  text-transform: uppercase;
+  cursor: pointer;
+  padding: 0;
+}
+
+.osd-btn {
+  background: transparent;
+  border: none;
+  font-family: var(--font-vcr);
+  font-size: 1.3125rem;
+  color: var(--osd-dim);
+  text-shadow: var(--osd-shadow);
+  cursor: pointer;
+  letter-spacing: 0.08em;
+  padding: 0.125rem 0.25rem;
+  text-transform: uppercase;
+  transition: color 0.08s steps(2, end);
+}
+
+.osd-btn:hover {
+  color: var(--osd-yellow);
+}
+
+.osd-btn.active {
+  color: var(--osd-white);
+  background: rgba(243, 246, 255, 0.16);
+}
+
+/* ==========================================================================
+   VCR Blue-Deck Menu, Pause, Channels & Result Overlays
+   ========================================================================== */
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 26, 78, 0.42);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.18s steps(3, end);
+  z-index: 30;
+  padding: 1.25rem;
+}
+
+.overlay.visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+/* Top-Left VCR Camcorder Main Menu (No blue box, proportional title + vertical list) */
+.overlay.vcr-main-menu {
+  background: transparent;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 1.75rem 2.375rem;
+}
+
+.vcr-left-menu {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2.375rem;
+}
+
+.vcr-main-title {
+  font-family: var(--font-vcr);
+  font-size: 7.875rem;
+  font-weight: normal;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  color: var(--osd-white);
+  text-shadow: var(--osd-shadow);
+  white-space: nowrap;
+  margin: 0;
+}
+
+.vcr-menu-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.vcr-menu-item {
+  background: transparent;
+  border: none;
+  font-family: var(--font-vcr);
+  font-size: 7.875rem;
+  font-weight: normal;
+  line-height: 1.04;
+  letter-spacing: 0.06em;
+  color: var(--osd-white);
+  text-shadow: var(--osd-shadow);
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  padding: 0.25rem 1rem;
+  margin-left: -1rem;
+}
+
+.vcr-menu-item.selected {
+  background: rgba(20, 52, 168, 0.88);
+}
+
+#overlay-menu:has(~ #overlay-stages.visible) .vcr-left-menu,
+#overlay-menu:has(~ #overlay-online.visible) .vcr-left-menu {
+  visibility: hidden;
+}
+
+.menu-card,
+.result-card,
+.stages-card {
+  background: var(--vcr-blue-panel);
+  border: 0.125rem solid rgba(243, 246, 255, 0.78);
+  box-shadow: 0.375rem 0.375rem 0 rgba(0, 0, 0, 0.75);
+  padding: 2rem 2.25rem;
+  text-align: center;
+  max-width: 35rem;
+  width: 100%;
+  text-shadow: var(--osd-shadow);
+}
+
+.result-card.danger {
+  background: rgba(48, 16, 28, 0.82);
+  border-color: var(--osd-red);
+}
+
+.eyebrow {
+  font-size: 1.125rem;
+  letter-spacing: 0.14em;
+  color: var(--osd-yellow);
+  margin-bottom: 0.75rem;
+}
+
+.result-card.danger .eyebrow {
+  color: var(--osd-red);
+}
+
+.title {
+  font-size: 2.875rem;
+  font-weight: normal;
+  letter-spacing: 0.08em;
+  line-height: 1.08;
+  margin-bottom: 0.875rem;
+  color: var(--osd-white);
+}
+
+.title span {
+  color: var(--osd-yellow);
+}
+
+.pause-title {
+  margin-bottom: 0.625rem;
+}
+
+.subtitle {
+  color: var(--osd-dim);
+  font-size: 1.1875rem;
+  line-height: 1.45;
+  letter-spacing: 0.06em;
+  margin-bottom: 1.625rem;
+}
+
+.menu-actions {
+  display: flex;
+  gap: 0.875rem;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.primary-btn,
+.secondary-btn {
+  padding: 0.625rem 1.375rem;
+  font-family: var(--font-vcr);
+  font-size: 1.375rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-shadow: var(--osd-shadow);
+  transition: transform 0.06s steps(2, end), background 0.08s steps(2, end);
+}
+
+.primary-btn {
+  border: 0.125rem solid var(--osd-white);
+  background: rgba(243, 246, 255, 0.22);
+  color: var(--osd-white);
+}
+
+.primary-btn:hover {
+  background: rgba(255, 226, 122, 0.32);
+  border-color: var(--osd-yellow);
+  color: var(--osd-yellow);
+}
+
+.secondary-btn {
+  border: 0.125rem solid rgba(243, 246, 255, 0.52);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--osd-white);
+}
+
+.secondary-btn:hover {
+  border-color: var(--osd-white);
+  color: var(--osd-yellow);
+}
+
+/* Channels Selector Grid */
+.stages-card {
+  max-width: 53.75rem;
+  background: var(--vcr-blue-strong);
+  text-align: left;
+  padding: 1.5rem 1.75rem;
+}
+
+.stages-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 1.125rem;
+}
+
+.stages-header h2 {
+  font-size: 1.625rem;
+  font-weight: normal;
+  letter-spacing: 0.1em;
+}
+
+.stages-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.25rem, 1fr));
+  gap: 0.625rem;
+}
+
+.stage-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.625rem 0.5rem;
+  background: rgba(0, 0, 0, 0.32);
+  border: 0.125rem solid rgba(243, 246, 255, 0.35);
+  color: var(--osd-white);
+  cursor: pointer;
+  font-family: var(--font-vcr);
+  text-shadow: var(--osd-shadow);
+}
+
+.stage-card:hover {
+  border-color: var(--osd-yellow);
+  color: var(--osd-yellow);
+}
+
+.stage-card.active {
+  border-color: var(--osd-white);
+  background: rgba(243, 246, 255, 0.18);
+}
+
+.stage-card svg {
+  width: 6rem;
+  height: 3.625rem;
+}
+
+.stage-card .num {
+  font-size: 1rem;
+  color: var(--osd-yellow);
+}
+
+.stage-card .name {
+  font-size: 1.125rem;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.stage-card .zone {
+  font-size: 0.8125rem;
+  color: var(--osd-dim);
+  text-align: center;
+}
+
+.result-card h2 {
+  font-size: 2.375rem;
+  font-weight: normal;
+  letter-spacing: 0.1em;
+  margin-bottom: 1.125rem;
+}
+
+.result-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.625rem;
+  margin-bottom: 1.5rem;
+}
+
+.result-stat {
+  background: rgba(0, 0, 0, 0.32);
+  border: 0.125rem solid rgba(243, 246, 255, 0.35);
+  padding: 0.625rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.result-stat .label {
+  font-size: 0.9375rem;
+  color: var(--osd-dim);
+}
+
+.result-stat .value {
+  font-size: 1.5rem;
+  color: var(--osd-white);
+}
+
+/* ==========================================================================
+   Online 1v1 Duel Top-Right VCR OSD & P2P Lobby Modal
+   ========================================================================== */
+.osd-online-score {
+  display: flex;
+  align-items: baseline;
+  gap: 0.625rem;
+  font-size: 3.35rem;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  color: var(--osd-white);
+}
+
+.osd-player-tag {
+  color: var(--osd-dim);
+}
+
+.osd-player-tag.active-turn {
+  color: var(--osd-yellow);
+}
+
+.osd-score-sep {
+  color: var(--osd-white);
+}
+
+.osd-online-sub {
+  font-size: 1.35rem;
+  letter-spacing: 0.08em;
+  color: var(--osd-dim);
+  margin-top: 0.25rem;
+}
+
+.osd-online-sub.warn {
+  color: var(--osd-red);
+}
+
+.online-card {
+  max-width: 38rem;
+  text-align: left;
+  background: var(--vcr-blue-strong);
+}
+
+.online-channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  margin-bottom: 0.9rem;
+  background: rgba(0, 0, 0, 0.32);
+  border: 0.125rem solid rgba(243, 246, 255, 0.35);
+}
+
+.online-label {
+  font-size: 1.15rem;
+  letter-spacing: 0.1em;
+  color: var(--osd-dim);
+}
+
+.online-ch-picker {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.online-ch-val {
+  font-size: 1.35rem;
+  letter-spacing: 0.08em;
+  color: var(--osd-yellow);
+  min-width: 11.5rem;
+  text-align: center;
+}
+
+.online-host-box {
+  padding: 0.9rem;
+  margin-bottom: 0.9rem;
+  background: rgba(0, 0, 0, 0.32);
+  border: 0.125rem solid rgba(243, 246, 255, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.online-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.online-room-code {
+  font-size: 3.1rem;
+  line-height: 1;
+  letter-spacing: 0.16em;
+  color: var(--osd-yellow);
+}
+
+.online-share-row {
+  display: flex;
+  gap: 0.65rem;
+}
+
+.online-share-row button {
+  flex: 1;
+  padding: 0.5rem 0.75rem;
+  font-size: 1.15rem;
+}
+
+.online-join-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.online-code-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.55rem 0.9rem;
+  background: rgba(0, 0, 0, 0.45);
+  border: 0.125rem solid rgba(243, 246, 255, 0.65);
+  color: var(--osd-white);
+  font-family: var(--font-vcr);
+  font-size: 2.15rem;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  text-align: center;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.online-code-input:focus {
+  border-color: var(--osd-yellow);
+}
+
+.online-status {
+  font-size: 1.15rem;
+  letter-spacing: 0.08em;
+  color: var(--osd-yellow);
+  text-align: center;
+  min-height: 1.5rem;
+}
+
+.online-status.error {
+  color: var(--osd-red);
+}
