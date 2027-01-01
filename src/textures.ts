@@ -319,103 +319,194 @@ export function createSurfaceTexture(
   return tex;
 }
 
+let cachedCausticsTex: THREE.DataTexture | null = null;
+
 /**
- * Underwater refracted ceramic tile texture with wavy grout lines and caustics
- * matching Poolrooms deep emerald-turquoise water floors.
+ * Generates (and caches once per session) a seamless 512×512 physical underwater
+ * optical caustics & 2D wave-refraction map via forward photon splatting through
+ * a periodic multi-harmonic capillary-gravity wave surface:
+ * - R: primary ray-focused caustic filament intensity
+ * - G, B: seamless 2D wave-slope refraction vector (0.5 = zero deflection)
+ * - A: higher-dispersion caustic channel for subtle prismatic warm/cyan cusp fringes
  */
-export function createUnderwaterTileTexture(
-  waterTintHex = '#1b7a76',
-  groutHex = '#093838'
-): THREE.CanvasTexture {
-  const size = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+export function getUnderwaterCausticsTexture(): THREE.DataTexture {
+  if (cachedCausticsTex) return cachedCausticsTex;
 
-  ctx.fillStyle = waterTintHex;
-  ctx.fillRect(0, 0, size, size);
+  const N = 512;
+  const mask = N - 1;
+  const R = 640; // 640×640 = 409,600 refracted rays bilinearly splatted onto 512×512
+  const invRayMean = (N * N) / (R * R);
 
-  const cells = 8;
-  const step = size / cells;
+  const waves: readonly [number, number, number, number][] = [
+    [2, 1, 0.0145, 0.42],
+    [1, -2, 0.0138, 1.91],
+    [3, 2, 0.0092, 3.14],
+    [-2, 3, 0.0088, 0.83],
+    [4, -1, 0.0064, 4.52],
+    [1, 4, 0.0061, 2.31],
+    [5, 3, 0.0037, 5.18],
+    [-3, 5, 0.0035, 1.24],
+    [6, -2, 0.0022, 3.77],
+    [2, 6, 0.0021, 0.19],
+  ];
+  const W = waves.length;
+  const TAU = Math.PI * 2;
 
-  // Subtle per-tile shading underwater
-  for (let y = 0; y < cells; y++) {
-    for (let x = 0; x < cells; x++) {
-      const d = (Math.random() - 0.5) * 20;
-      ctx.fillStyle =
-        d >= 0 ? `rgba(180, 255, 248, ${d / 220})` : `rgba(4, 32, 34, ${Math.abs(d) / 190})`;
-      ctx.fillRect(x * step, y * step, step, step);
+  // Precompute 1D trig tables for R-grid (ray splatting) so the 2D loop uses zero Math.sin/cos
+  const sinAX = new Float32Array(W * R);
+  const cosAX = new Float32Array(W * R);
+  const sinBY = new Float32Array(W * R);
+  const cosBY = new Float32Array(W * R);
+  const coeffX = new Float32Array(W);
+  const coeffY = new Float32Array(W);
+
+  for (let m = 0; m < W; m++) {
+    const [px, qy, amp, phi] = waves[m];
+    coeffX[m] = -TAU * px * amp;
+    coeffY[m] = -TAU * qy * amp;
+    const rowOff = m * R;
+    for (let i = 0; i < R; i++) {
+      const u = i / R;
+      const ax = TAU * px * u + phi;
+      const by = TAU * qy * u;
+      sinAX[rowOff + i] = Math.sin(ax);
+      cosAX[rowOff + i] = Math.cos(ax);
+      sinBY[rowOff + i] = Math.sin(by);
+      cosBY[rowOff + i] = Math.cos(by);
     }
   }
 
-  // Wavy refracted grout grid (periodic over 0..size so texture tiles seamlessly!)
-  ctx.strokeStyle = groutHex;
-  ctx.lineWidth = 4.2;
-  ctx.globalAlpha = 0.78;
-  const samples = 64;
-  for (let i = 0; i <= cells; i++) {
-    const base = i * step;
-    // Vertical wavy line
-    ctx.beginPath();
-    for (let s = 0; s <= samples; s++) {
-      const t = s / samples;
-      const py = t * size;
-      const wave =
-        Math.sin(t * Math.PI * 6 + i * 1.1) * 4.2 +
-        Math.cos(t * Math.PI * 10 - i * 0.7) * 2.1;
-      const px = base + wave;
-      if (s === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+  const accumMain = new Float32Array(N * N);
+  const accumDisp = new Float32Array(N * N);
+  const alphaMain = 0.082 * N;
+  const alphaDisp = 0.092 * N;
+  const scaleToN = N / R;
+
+  for (let iy = 0; iy < R; iy++) {
+    const baseY = iy * scaleToN;
+    for (let ix = 0; ix < R; ix++) {
+      let gx = 0;
+      let gy = 0;
+      for (let m = 0; m < W; m++) {
+        const off = m * R;
+        const s = sinAX[off + ix] * cosBY[off + iy] + cosAX[off + ix] * sinBY[off + iy];
+        gx += coeffX[m] * s;
+        gy += coeffY[m] * s;
+      }
+
+      // Primary refracted ray landing position
+      const hitX = baseY * 0 + ix * scaleToN - gx * alphaMain;
+      const hitY = baseY - gy * alphaMain;
+      const fx = Math.floor(hitX);
+      const fy = Math.floor(hitY);
+      const tx = hitX - fx;
+      const ty = hitY - fy;
+      const x0 = fx & mask;
+      const x1 = (fx + 1) & mask;
+      const y0 = (fy & mask) * N;
+      const y1 = ((fy + 1) & mask) * N;
+      const omtX = 1 - tx;
+      const omtY = 1 - ty;
+
+      accumMain[y0 + x0] += omtX * omtY;
+      accumMain[y0 + x1] += tx * omtY;
+      accumMain[y1 + x0] += omtX * ty;
+      accumMain[y1 + x1] += tx * ty;
+
+      // Chromatic-dispersed ray landing position
+      const dHitX = ix * scaleToN - gx * alphaDisp;
+      const dHitY = baseY - gy * alphaDisp;
+      const dfx = Math.floor(dHitX);
+      const dfy = Math.floor(dHitY);
+      const dtx = dHitX - dfx;
+      const dty = dHitY - dfy;
+      const dx0 = dfx & mask;
+      const dx1 = (dfx + 1) & mask;
+      const dy0 = (dfy & mask) * N;
+      const dy1 = ((dfy + 1) & mask) * N;
+      accumDisp[dy0 + dx0] += (1 - dtx) * (1 - dty);
+      accumDisp[dy0 + dx1] += dtx * (1 - dty);
+      accumDisp[dy1 + dx0] += (1 - dtx) * dty;
+      accumDisp[dy1 + dx1] += dtx * dty;
     }
-    ctx.stroke();
+  }
 
-    // Horizontal wavy line
-    ctx.beginPath();
-    for (let s = 0; s <= samples; s++) {
-      const t = s / samples;
-      const px = t * size;
-      const wave =
-        Math.sin(t * Math.PI * 6 - i * 0.9) * 4.2 +
-        Math.cos(t * Math.PI * 10 + i * 1.3) * 2.1;
-      const py = base + wave;
-      if (s === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+  // Precompute 1D trig tables on N-grid to store smooth refracted slope (G, B) per texel
+  const nSinAX = new Float32Array(W * N);
+  const nCosAX = new Float32Array(W * N);
+  const nSinBY = new Float32Array(W * N);
+  const nCosBY = new Float32Array(W * N);
+  for (let m = 0; m < W; m++) {
+    const [px, qy, , phi] = waves[m];
+    const off = m * N;
+    for (let i = 0; i < N; i++) {
+      const u = i / N;
+      const ax = TAU * px * u + phi;
+      const by = TAU * qy * u;
+      nSinAX[off + i] = Math.sin(ax);
+      nCosAX[off + i] = Math.cos(ax);
+      nSinBY[off + i] = Math.sin(by);
+      nCosBY[off + i] = Math.cos(by);
     }
-    ctx.stroke();
   }
 
-  // Dark & bright cellular refraction caustics ripples
-  ctx.globalAlpha = 0.22;
-  ctx.strokeStyle = '#9ff7f2';
-  ctx.lineWidth = 2.5;
-  for (let i = 0; i < 22; i++) {
-    const cx = Math.random() * size;
-    const cy = Math.random() * size;
-    const r = 18 + Math.random() * 48;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, r, r * 0.65, Math.random() * Math.PI, 0, Math.PI * 2);
-    ctx.stroke();
+  const data = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) {
+    const ym = ((y - 1) & mask) * N;
+    const yc = y * N;
+    const yp = ((y + 1) & mask) * N;
+
+    for (let x = 0; x < N; x++) {
+      const xm = (x - 1) & mask;
+      const xp = (x + 1) & mask;
+
+      // Gentle 3×3 tent filter for silky anti-aliased caustic filaments
+      const blurMain =
+        ((accumMain[ym + xm] + accumMain[ym + xp] + accumMain[yp + xm] + accumMain[yp + xp]) +
+          2 * (accumMain[ym + x] + accumMain[yp + x] + accumMain[yc + xm] + accumMain[yc + xp]) +
+          4 * accumMain[yc + x]) *
+        (invRayMean / 16);
+
+      const blurDisp =
+        ((accumDisp[ym + xm] + accumDisp[ym + xp] + accumDisp[yp + xm] + accumDisp[yp + xp]) +
+          2 * (accumDisp[ym + x] + accumDisp[yp + x] + accumDisp[yc + xm] + accumDisp[yc + xp]) +
+          4 * accumDisp[yc + x]) *
+        (invRayMean / 16);
+
+      // Extract bright caustic focusing cusps above ambient mean (~0.78) with soft highlight roll-off
+      const focusMain = Math.max(0, blurMain - 0.78);
+      const normMain = 1 - Math.exp(-focusMain * 1.15);
+      const focusDisp = Math.max(0, blurDisp - 0.78);
+      const normDisp = 1 - Math.exp(-focusDisp * 1.15);
+
+      let gx = 0;
+      let gy = 0;
+      for (let m = 0; m < W; m++) {
+        const off = m * N;
+        const s = nSinAX[off + x] * nCosBY[off + y] + nCosAX[off + x] * nSinBY[off + y];
+        gx += coeffX[m] * s;
+        gy += coeffY[m] * s;
+      }
+
+      const idx = (yc + x) * 4;
+      data[idx] = Math.min(255, Math.round(normMain * 255));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round((0.5 + gx * 1.05) * 255)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round((0.5 + gy * 1.05) * 255)));
+      data[idx + 3] = Math.min(255, Math.round(normDisp * 255));
+    }
   }
 
-  ctx.globalAlpha = 0.24;
-  ctx.strokeStyle = '#062628';
-  ctx.lineWidth = 2.2;
-  for (let i = 0; i < 18; i++) {
-    const cx = Math.random() * size;
-    const cy = Math.random() * size;
-    const r = 16 + Math.random() * 42;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, r, r * 0.6, Math.random() * Math.PI, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-
-  const tex = new THREE.CanvasTexture(canvas);
+  const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+
+  cachedCausticsTex = tex;
   return tex;
 }
 

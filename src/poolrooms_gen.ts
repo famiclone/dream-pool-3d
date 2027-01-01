@@ -3,7 +3,7 @@ import { offsetPolygon } from './levels';
 import { createRng, formatSeedCode } from './procgen';
 import {
   createBeachBallTexture,
-  createUnderwaterTileTexture,
+  getUnderwaterCausticsTexture,
   WORLD_UV_SCALE,
 } from './textures';
 import type { MenuCloseupShot, TableDef } from './types';
@@ -39,6 +39,7 @@ export interface PoolroomsBuildResult {
     keyColor: string;
     keyIntensity: number;
     keyPos: [number, number, number];
+    shadowExtent: number;
   };
 }
 
@@ -161,7 +162,14 @@ function attachRoomBoundsDarknessShader<T extends THREE.Material>(
           'float passSmooth = 1.0 - passT;',
           'float passKeep = exp(-3.25 * passT) * passSmooth * passSmooth * passSmooth;',
           'gl_FragColor.rgb = mix(uPassVoidColor, gl_FragColor.rgb, passKeep);',
-          solidifyAlpha ? 'gl_FragColor.a = mix(1.0, gl_FragColor.a, passKeep);' : '',
+          solidifyAlpha
+            ? [
+                'float waterNdotV = abs(dot(normalize(normal), normalize(vViewPosition)));',
+                'float waterFresnel = pow(1.0 - clamp(waterNdotV, 0.0, 1.0), 2.4);',
+                'float clearWaterAlpha = mix(0.24, 0.78, waterFresnel);',
+                'gl_FragColor.a = mix(1.0, clearWaterAlpha, passKeep);',
+              ].join('\n')
+            : '',
           '#include <tonemapping_fragment>',
         ].join('\n')
       )
@@ -175,7 +183,161 @@ function attachRoomBoundsDarknessShader<T extends THREE.Material>(
       );
   };
   mat.customProgramCacheKey = () =>
-    solidifyAlpha ? 'poolrooms-bounds-alpha-v1' : 'poolrooms-bounds-opaque-v1';
+    solidifyAlpha ? 'poolrooms-bounds-alpha-v2' : 'poolrooms-bounds-opaque-v2';
+  return mat;
+}
+
+interface UnderwaterOpticsParams {
+  causticsTex: THREE.Texture;
+  sunSlope: THREE.Vector2;
+  absorbCoeff: THREE.Vector3;
+  causticTint: THREE.Color;
+  roomBoundsFade?: {
+    roomHalf: THREE.Vector2;
+    sideFadeNSEW: THREE.Vector4;
+  };
+}
+
+/**
+ * Attaches lightweight static underwater optics to tiled floor, submerged steps, deck walls,
+ * and columns below `WATER_Y` (2 texture taps total, 0 extra render passes):
+ * - refracts crisp tile UVs and directional shadow-map edges by the wave-slope field
+ * - applies Beer-Lambert emerald-turquoise depth absorption + waterline meniscus
+ * - projects physical ray-splatted caustics with prismatic fringes strictly outside cast shadows
+ */
+function attachSubmergedTileOpticsShader<T extends THREE.Material>(
+  mat: T,
+  params: UnderwaterOpticsParams
+): T {
+  const hasBounds = Boolean(params.roomBoundsFade);
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uUwCaustics = { value: params.causticsTex };
+    shader.uniforms.uUwWaterY = { value: WATER_Y };
+    shader.uniforms.uUwSunSlope = { value: params.sunSlope };
+    shader.uniforms.uUwAbsorb = { value: params.absorbCoeff };
+    shader.uniforms.uUwCausticTint = { value: params.causticTint };
+
+    if (params.roomBoundsFade) {
+      shader.uniforms.uRoomHalf = { value: params.roomBoundsFade.roomHalf };
+      shader.uniforms.uSideFade = { value: params.roomBoundsFade.sideFadeNSEW };
+      shader.uniforms.uPassVoidColor = { value: PASSAGE_VOID_LINEAR };
+    }
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPassageWorldPos;')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvPassageWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+      );
+
+    const mapChunk = THREE.ShaderChunk.map_fragment.includes('texture2D( map, vMapUv )')
+      ? THREE.ShaderChunk.map_fragment.replace(
+          'texture2D( map, vMapUv )',
+          'texture2D( map, vMapUv + uwRefract * 0.025 )'
+        )
+      : '#include <map_fragment>';
+
+    const lightsBeginChunk = THREE.ShaderChunk.lights_fragment_begin.includes(
+      'vDirectionalShadowCoord[ i ]'
+    )
+      ? THREE.ShaderChunk.lights_fragment_begin.replaceAll(
+          'vDirectionalShadowCoord[ i ]',
+          '(vDirectionalShadowCoord[ i ] + vec4(uwRefract * 0.0044, 0.0, 0.0))'
+        )
+      : '#include <lights_fragment_begin>';
+
+    let frag = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        [
+          '#include <common>',
+          'varying vec3 vPassageWorldPos;',
+          'uniform sampler2D uUwCaustics;',
+          'uniform float uUwWaterY;',
+          'uniform vec2 uUwSunSlope;',
+          'uniform vec3 uUwAbsorb;',
+          'uniform vec3 uUwCausticTint;',
+          hasBounds
+            ? 'uniform vec2 uRoomHalf;\nuniform vec4 uSideFade;\nuniform vec3 uPassVoidColor;'
+            : '',
+        ].join('\n')
+      )
+      .replace(
+        '#include <map_fragment>',
+        [
+          'float uwDepth = max(0.0, uUwWaterY - vPassageWorldPos.y);',
+          'float uwSubMask = smoothstep(0.0, 0.032, uwDepth);',
+          'vec2 uwSurfXZ = vPassageWorldPos.xz + uUwSunSlope * uwDepth;',
+          'vec4 uwCausticA = texture2D(uUwCaustics, uwSurfXZ * 0.135);',
+          'vec4 uwCausticB = texture2D(uUwCaustics, uwSurfXZ * 0.29 + vec2(0.37, 0.61));',
+          'vec2 uwRefract = ((uwCausticA.gb - 0.5) * 1.45 + (uwCausticB.gb - 0.5) * 0.55) * min(1.15, uwDepth * 1.25) * uwSubMask;',
+          mapChunk,
+        ].join('\n')
+      )
+      .replace('#include <lights_fragment_begin>', lightsBeginChunk)
+      .replace(
+        '#include <lights_fragment_end>',
+        [
+          '#include <lights_fragment_end>',
+          'if (uwSubMask > 0.001) {',
+          '  float uwMeniscus = 1.0 - 0.24 * exp(-pow((uwDepth - 0.016) / 0.018, 2.0));',
+          '  vec3 uwAbsorb = exp(-uUwAbsorb * (0.26 + uwDepth * 0.95)) * uwMeniscus;',
+          '  float uwBaseLuma = max(0.05, dot(diffuseColor.rgb, vec3(0.3333)));',
+          '  float uwSunVis = clamp(dot(reflectedLight.directDiffuse, vec3(0.3333)) / (uwBaseLuma * 0.72), 0.0, 1.15);',
+          '  float cMain = uwCausticA.r;',
+          '  float cDisp = uwCausticA.a;',
+          '  float cFine = uwCausticB.r;',
+          '  float cWeb = cMain * 0.72 + cFine * 0.34 + (cMain * cFine) * 0.65;',
+          '  float cPeak = pow(max(0.0, cWeb), 1.35);',
+          '  float cSplit = (cMain - cDisp) * 0.65;',
+          '  float cHollow = mix(1.0, clamp(0.68 + cWeb * 0.70, 0.66, 1.16), uwSunVis * uwSubMask);',
+          '  reflectedLight.directDiffuse *= mix(vec3(1.0), uwAbsorb, uwSubMask) * cHollow;',
+          '  reflectedLight.indirectDiffuse *= mix(vec3(1.0), uwAbsorb * vec3(0.54, 0.77, 0.86), uwSubMask);',
+          '  reflectedLight.indirectSpecular *= mix(1.0, 0.14, uwSubMask);',
+          '  reflectedLight.directSpecular *= mix(1.0, 0.28, uwSubMask);',
+          '  vec3 cPrism = vec3(',
+          '    cPeak * 1.08 + max(0.0, cSplit) * 0.46,',
+          '    cPeak * 1.05,',
+          '    cPeak * 0.92 + max(0.0, -cSplit) * 0.52',
+          '  );',
+          '  float cGate = (uwSunVis * 0.96 + 0.04) * uwSubMask * smoothstep(0.0, 0.14, uwDepth);',
+          '  reflectedLight.directDiffuse += diffuseColor.rgb * uUwCausticTint * cPrism * cGate * 1.62;',
+          '}',
+        ].join('\n')
+      );
+
+    if (hasBounds) {
+      frag = frag
+        .replace(
+          '#include <tonemapping_fragment>',
+          [
+            'float passTN = clamp((-vPassageWorldPos.z - uRoomHalf.y) / max(0.25, uSideFade.x), 0.0, 1.0);',
+            'float passTS = clamp(( vPassageWorldPos.z - uRoomHalf.y) / max(0.25, uSideFade.y), 0.0, 1.0);',
+            'float passTW = clamp((-vPassageWorldPos.x - uRoomHalf.x) / max(0.25, uSideFade.z), 0.0, 1.0);',
+            'float passTE = clamp(( vPassageWorldPos.x - uRoomHalf.x) / max(0.25, uSideFade.w), 0.0, 1.0);',
+            'float passT = max(max(passTN, passTS), max(passTW, passTE));',
+            'float passSmooth = 1.0 - passT;',
+            'float passKeep = exp(-3.25 * passT) * passSmooth * passSmooth * passSmooth;',
+            'gl_FragColor.rgb = mix(uPassVoidColor, gl_FragColor.rgb, passKeep);',
+            '#include <tonemapping_fragment>',
+          ].join('\n')
+        )
+        .replace(
+          '#include <fog_fragment>',
+          [
+            'vec3 passPreFog = gl_FragColor.rgb;',
+            '#include <fog_fragment>',
+            'gl_FragColor.rgb = mix(passPreFog, gl_FragColor.rgb, passKeep * passKeep);',
+          ].join('\n')
+        );
+    }
+
+    shader.fragmentShader = frag;
+  };
+
+  mat.customProgramCacheKey = () =>
+    hasBounds ? 'poolrooms-uw-bounds-v2' : 'poolrooms-uw-tiles-v2';
   return mat;
 }
 
@@ -221,10 +383,7 @@ export function buildPoolroomsNatatorium(
     table.id === 2 ? 'aquapark' : table.id === 6 ? 'crypt' : 'sunlit';
   const mood = chance(0.68) ? defaultMood : pick(['sunlit', 'aquapark', 'crypt'] as const);
 
-  const underwaterTex = createUnderwaterTileTexture(
-    mood === 'crypt' ? '#114d4f' : mood === 'aquapark' ? '#196e6b' : '#1d807b',
-    mood === 'crypt' ? '#052224' : '#093838'
-  );
+  const causticsTex = getUnderwaterCausticsTexture();
   const beachBallTex = createBeachBallTexture();
 
   // Smooth radial gradient texture so underwater abyss sinkholes feather softly into darkness
@@ -247,7 +406,6 @@ export function buildPoolroomsNatatorium(
   })();
 
   const disposableTextures: THREE.Texture[] = [
-    underwaterTex,
     beachBallTex,
     radialAbyssTex,
   ];
@@ -271,7 +429,28 @@ export function buildPoolroomsNatatorium(
       metalness: 0.05,
     });
 
-  const sharedDeckMat = makeTileMat();
+  const roomHalfVec = new THREE.Vector2(halfW, halfD);
+  const sideFadeNSEW = new THREE.Vector4(8.0, 8.0, 8.0, 8.0);
+  const sunSlopeVec = new THREE.Vector2(0.28, 0.31);
+  const uwAbsorbVec =
+    mood === 'crypt'
+      ? new THREE.Vector3(1.52, 0.44, 0.42)
+      : mood === 'aquapark'
+        ? new THREE.Vector3(1.22, 0.26, 0.28)
+        : new THREE.Vector3(1.16, 0.24, 0.26);
+  const uwCausticTint = new THREE.Color(
+    mood === 'aquapark' ? '#d4fff8' : mood === 'crypt' ? '#c8f5ee' : '#fff6dc'
+  );
+
+  const makeSubmergedCapableTileMat = () =>
+    attachSubmergedTileOpticsShader(makeTileMat(), {
+      causticsTex,
+      sunSlope: sunSlopeVec,
+      absorbCoeff: uwAbsorbVec,
+      causticTint: uwCausticTint,
+    });
+
+  const sharedDeckMat = makeSubmergedCapableTileMat();
   const darkVoidMat = new THREE.MeshBasicMaterial({
     color: PASSAGE_VOID_LINEAR,
     side: THREE.DoubleSide,
@@ -283,23 +462,28 @@ export function buildPoolroomsNatatorium(
     metalness: 0.88,
   });
 
-  const roomHalfVec = new THREE.Vector2(halfW, halfD);
-  const sideFadeNSEW = new THREE.Vector4(8.0, 8.0, 8.0, 8.0);
-
-  // 1. Deep Sunken Underwater Pool Floor (with wavy refracted tile caustics + per-pixel tunnel radiance fade!)
+  // 1. Deep Sunken Underwater Pool Floor (crisp refracted porcelain tiles + shadow-coupled ray-traced caustics!)
   const poolFloorGeo = applyWorldBoxUVs(
     new THREE.PlaneGeometry(halfW * 2 + 44, halfD * 2 + 44, 16, 16).rotateX(-Math.PI / 2)
   );
   poolFloorGeo.translate(0, POOL_BOTTOM_Y, 0);
-  const poolFloorMat = attachRoomBoundsDarknessShader(
+  const poolFloorMat = attachSubmergedTileOpticsShader(
     new THREE.MeshStandardMaterial({
-      map: underwaterTex,
-      roughness: 0.35,
-      metalness: 0.05,
+      map: wallTexture,
+      color: tileBaseTint,
+      roughness: 0.28,
+      metalness: 0.04,
     }),
-    roomHalfVec,
-    sideFadeNSEW,
-    false
+    {
+      causticsTex,
+      sunSlope: sunSlopeVec,
+      absorbCoeff: uwAbsorbVec,
+      causticTint: uwCausticTint,
+      roomBoundsFade: {
+        roomHalf: roomHalfVec,
+        sideFadeNSEW,
+      },
+    }
   );
   const poolFloor = new THREE.Mesh(poolFloorGeo, poolFloorMat);
   poolFloor.receiveShadow = true;
@@ -367,6 +551,26 @@ export function buildPoolroomsNatatorium(
     fadeDistForFeature(sidePool[2]),
     fadeDistForFeature(sidePool[3])
   );
+
+  // Align directional key light & Snell-refracted underwater caustic projection with `sun_windows` wall
+  const sunIdx = sidePool.indexOf('sun_windows');
+  const keyPos: [number, number, number] =
+    sunIdx === 0
+      ? [4, 15, -14]
+      : sunIdx === 1
+        ? [4, 15, 14]
+        : sunIdx === 2
+          ? [-14, 15, 4]
+          : sunIdx === 3
+            ? [14, 15, 4]
+            : [9, 16, 10];
+  {
+    const kLen = Math.hypot(keyPos[0], keyPos[1], keyPos[2]) || 1;
+    const lx = (keyPos[0] / kLen) * 0.75; // Snell IOR air/water = 1 / 1.333 = 0.75
+    const lz = (keyPos[2] / kLen) * 0.75;
+    const ly = Math.sqrt(Math.max(0.15, 1 - lx * lx - lz * lz));
+    sunSlopeVec.set(lx / ly, lz / ly);
+  }
 
   // Build 2 straight tiled catwalks / promenades connecting the central tub island to 2 walls (Image 7)
   const catwalkW = 2.4;
@@ -536,7 +740,7 @@ export function buildPoolroomsNatatorium(
     const oculusR = 3.55;
     ceilingHoles.push({ x: colX, z: colZ, r: oculusR });
 
-    const colMat = makeTileMat();
+    const colMat = makeSubmergedCapableTileMat();
     const colBot = POOL_BOTTOM_Y - 0.3;
     const colH = ceilY - colBot;
     const colCenterY = colBot + colH * 0.5;
@@ -676,7 +880,7 @@ export function buildPoolroomsNatatorium(
     const colBot = POOL_BOTTOM_Y - 0.3;
     const h = ceilY - colBot;
     const cy = colBot + h * 0.5;
-    const cMat = makeTileMat();
+    const cMat = makeSubmergedCapableTileMat();
     const cGeo = applyCylinderTileUVs(new THREE.CylinderGeometry(r, r, h, 28), r, h, cy);
     const col = new THREE.Mesh(cGeo, cMat);
     col.position.set(cx, cy, cz);
@@ -1552,18 +1756,7 @@ export function buildPoolroomsNatatorium(
     }
   }
 
-  // Find which side has sun_windows so directional key light casts authentic sunbeams from that exact wall!
-  const sunIdx = sidePool.indexOf('sun_windows');
-  const keyPos: [number, number, number] =
-    sunIdx === 0
-      ? [4, 15, -14]
-      : sunIdx === 1
-        ? [4, 15, 14]
-        : sunIdx === 2
-          ? [-14, 15, 4]
-          : sunIdx === 3
-            ? [14, 15, 4]
-            : [9, 16, 10];
+  const shadowExtent = Math.max(halfW, halfD) + 2.5;
 
   const lighting =
     mood === 'aquapark'
@@ -1577,6 +1770,7 @@ export function buildPoolroomsNatatorium(
           keyColor: '#e6fff9',
           keyIntensity: 1.35,
           keyPos,
+          shadowExtent,
         }
       : mood === 'crypt'
         ? {
@@ -1589,6 +1783,7 @@ export function buildPoolroomsNatatorium(
             keyColor: '#fff2d6',
             keyIntensity: 1.55,
             keyPos,
+            shadowExtent,
           }
         : {
             bgColor: '#7ca3a1',
@@ -1600,6 +1795,7 @@ export function buildPoolroomsNatatorium(
             keyColor: '#fff0cc',
             keyIntensity: 1.72,
             keyPos,
+            shadowExtent,
           };
 
   return {

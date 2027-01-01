@@ -103,6 +103,14 @@ export interface BallState {
   spinX: number;
   spinY: number;
   spinZ: number;
+  /** Optional Roguelike One-Touch Drain homing target pocket */
+  homingPocket?: Vec2 | null;
+  /** Rail bounces accumulated during the current shot (for Bank Shot detection) */
+  railBounces?: number;
+  /** True if another object ball collided with this ball during the current shot (Carom/Combo) */
+  caromTouched?: boolean;
+  /** Optional bonus flat Chips on special spawned balls (e.g. Glass Marble) */
+  bonusChips?: number;
 }
 
 export interface ShotPreview {
@@ -123,6 +131,7 @@ export type GamePhase =
   | 'striking'
   | 'simulating'
   | 'scratch_vhs'
+  | 'roguelike_shop'
   | 'stage_clear'
   | 'game_over';
 

@@ -39,6 +39,9 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
   private texture: THREE.CanvasTexture;
   private scratchRange = document.createRange();
   private typoCache = new WeakMap<Element, CachedTypo>();
+  private elIds = new WeakMap<Element, number>();
+  private nextElId = 1;
+  private lastSignature = '';
   private lastElapsed = 0;
   private lastVw = 0;
   private lastVh = 0;
@@ -63,10 +66,119 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
 
     this.onResizeBound = () => {
       this.typoCache = new WeakMap<Element, CachedTypo>();
+      this.lastSignature = '';
     };
     window.addEventListener('resize', this.onResizeBound);
+    document.fonts?.ready.then(() => {
+      this.lastSignature = '';
+    });
 
     this.syncDomMode();
+  }
+
+  public markDirty(): void {
+    this.lastSignature = '';
+  }
+
+  private getStableElId(el: Element | null): number {
+    if (!el) return 0;
+    let id = this.elIds.get(el);
+    if (!id) {
+      id = this.nextElId++;
+      this.elIds.set(el, id);
+    }
+    return id;
+  }
+
+  private computeUiSignature(
+    vw: number,
+    vh: number,
+    rw: number,
+    rh: number,
+    elapsed: number
+  ): string {
+    const uiRoot = document.getElementById('ui-root');
+    const hoveredId = uiRoot
+      ? this.getStableElId(uiRoot.querySelector('button:hover, .stage-card:hover'))
+      : 0;
+    const gpFocusId = uiRoot ? this.getStableElId(uiRoot.querySelector('.gp-focus')) : 0;
+    const fontStatus = document.fonts ? document.fonts.status : 'loaded';
+
+    let sig = `${vw}x${vh}:${rw}x${rh}|h${hoveredId}|g${gpFocusId}|f:${fontStatus}`;
+
+    const vhsFrame = document.getElementById('vhs-frame');
+    if (vhsFrame && !vhsFrame.classList.contains('hidden')) {
+      const status = document.getElementById('osd-status');
+      const blind = document.getElementById('osd-rogue-blind');
+      const onlineHud = document.getElementById('osd-online-hud');
+      const rogueHud = document.getElementById('osd-rogue-hud');
+      const waiting = document.getElementById('osd-waiting');
+      const tip = document.getElementById('osd-rogue-tip');
+
+      if (status && !status.classList.contains('hidden')) {
+        sig += `|st:${status.textContent}`;
+      }
+      if (blind && !blind.classList.contains('hidden')) {
+        sig += `|bl:${blind.textContent}`;
+      }
+      if (onlineHud && !onlineHud.classList.contains('hidden')) {
+        const p1 = document.getElementById('osd-p1-score');
+        const p2 = document.getElementById('osd-p2-score');
+        sig += `|on:${p1?.className}:${p1?.textContent}:${p2?.className}:${p2?.textContent}`;
+      }
+      if (rogueHud && !rogueHud.classList.contains('hidden')) {
+        const rScore = document.getElementById('osd-rogue-score')?.textContent ?? '';
+        const rMeta = document.getElementById('osd-rogue-meta')?.textContent ?? '';
+        const rForm = document.getElementById('osd-rogue-formula');
+        const rTags = document.getElementById('osd-rogue-tags');
+        sig += `|rg:${rScore}:${rMeta}`;
+        if (rForm && !rForm.classList.contains('hidden')) {
+          sig += `:fm:${rForm.textContent}`;
+        }
+        if (rTags && !rTags.classList.contains('hidden')) {
+          sig += `:tg:${rTags.textContent}`;
+        }
+      }
+      if (waiting && !waiting.classList.contains('hidden')) {
+        sig += `|wt:${waiting.textContent}`;
+      }
+      if (tip && !tip.classList.contains('hidden')) {
+        sig += `|tp:${tip.textContent}`;
+      }
+      const touchCtrl = document.getElementById('touch-controls');
+      if (touchCtrl && !touchCtrl.classList.contains('hidden')) {
+        const camBtn = document.getElementById('btn-touch-cam');
+        const pwrTrack = document.getElementById('touch-power-track');
+        sig += `|tc:${camBtn?.textContent ?? ''}:${pwrTrack?.className ?? ''}:${pwrTrack?.dataset.power ?? '0'}`;
+      }
+    }
+
+    const overlays = document.querySelectorAll<HTMLElement>('#ui-root > .overlay.visible');
+    for (let i = 0; i < overlays.length; i++) {
+      const ov = overlays[i];
+      const id = ov.id;
+      sig += `|ov:${id}`;
+      if (id === 'overlay-menu') {
+        const sel = ov.querySelector('.vcr-menu-item.selected');
+        sig += `:${sel?.id ?? ''}`;
+      } else if (id === 'overlay-online') {
+        const codeInput = document.getElementById('online-code-input') as HTMLInputElement | null;
+        const focused = codeInput !== null && document.activeElement === codeInput;
+        const blink = focused ? Math.floor((elapsed % 0.9) / 0.45) : -1;
+        const shareCls = document.getElementById('online-share-actions')?.className ?? '';
+        const stEl = document.getElementById('online-status');
+        sig += `:${document.getElementById('online-channel-name')?.textContent ?? ''}:${document.getElementById('online-room-code')?.textContent ?? ''}:${shareCls}:${codeInput?.value ?? ''}:${blink}:${stEl?.className ?? ''}:${stEl?.textContent ?? ''}`;
+      } else if (id === 'overlay-shop') {
+        sig += `:${ov.textContent ?? ''}`;
+      } else if (id === 'overlay-stages') {
+        const activeCard = ov.querySelector('.stage-card.active');
+        sig += `:${this.getStableElId(activeCard)}:${ov.children.length}`;
+      } else {
+        sig += `:${ov.className}:${ov.textContent ?? ''}`;
+      }
+    }
+
+    return sig;
   }
 
   public isActive(): boolean {
@@ -75,6 +187,7 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
 
   public setActive(active: boolean): void {
     this.active = active;
+    this.lastSignature = '';
     this.syncDomMode();
   }
 
@@ -108,6 +221,13 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
     const rw = Math.max(320, targetSize.x);
     const rh = Math.max(200, targetSize.y);
 
+    const sig = this.computeUiSignature(vw, vh, rw, rh, elapsed);
+    if (sig === this.lastSignature && this.canvas.width === rw && this.canvas.height === rh) {
+      this.postfx.setUiTexture(this.texture, true);
+      return;
+    }
+    this.lastSignature = sig;
+
     if (this.canvas.width !== rw || this.canvas.height !== rh) {
       this.canvas.width = rw;
       this.canvas.height = rh;
@@ -137,6 +257,11 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
         if (!subModalOpen) {
           this.drawSubtree(ov, elapsed);
         }
+        return;
+      }
+      if (ov.classList.contains('vcr-shop-overlay')) {
+        // Keep center viewport crystal-clear so 3D Shop Offers & 3D Rim Artifacts are visible
+        this.drawSubtree(ov, elapsed);
         return;
       }
       ctx.fillStyle = 'rgba(10, 26, 78, 0.44)';
@@ -209,6 +334,66 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       return;
     }
 
+    if (cl.contains('touch-cam-btn')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0) {
+        const hovered = el.matches(':hover') || cl.contains('gp-focus');
+        const bw = Math.max(1, 2 * this.uiScale);
+        ctx.fillStyle = 'rgba(10, 26, 76, 0.78)';
+        ctx.fillRect(r.left, r.top, r.width, r.height);
+        ctx.strokeStyle = hovered ? '#ffe27a' : 'rgba(243, 246, 255, 0.72)';
+        ctx.lineWidth = bw;
+        ctx.strokeRect(r.left + bw * 0.5, r.top + bw * 0.5, r.width - bw, r.height - bw);
+      }
+      return;
+    }
+
+    if (cl.contains('touch-power-track')) {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const s = this.uiScale;
+      const bw = Math.max(1, 2 * s);
+      const charging = cl.contains('charging');
+      const power = Math.max(0, Math.min(1, parseFloat(el.dataset.power || '0') || 0));
+
+      ctx.fillStyle = 'rgba(8, 20, 62, 0.76)';
+      ctx.fillRect(r.left, r.top, r.width, r.height);
+      ctx.strokeStyle = charging ? '#ffe27a' : 'rgba(243, 246, 255, 0.72)';
+      ctx.lineWidth = bw;
+      ctx.strokeRect(r.left + bw * 0.5, r.top + bw * 0.5, r.width - bw, r.height - bw);
+
+      const topPad = Math.min(r.height * 0.22, 26 * s + 10);
+      const botPad = Math.max(8, 10 * s);
+      const trackTop = r.top + topPad;
+      const trackH = Math.max(12, r.height - topPad - botPad);
+      const railX = r.left + r.width * 0.5;
+      const railW = Math.max(4, r.width * 0.24);
+
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.fillRect(railX - railW * 0.5, trackTop, railW, trackH);
+
+      // Hi-8 viewfinder graduation ticks (25%, 50%, 75%)
+      ctx.fillStyle = 'rgba(232, 239, 255, 0.45)';
+      for (let t = 1; t <= 3; t++) {
+        const ty = trackTop + (trackH * t) / 4;
+        ctx.fillRect(r.left + r.width * 0.16, ty, r.width * 0.68, Math.max(1, 1.4 * s));
+      }
+
+      if (power > 0.005) {
+        const fillH = trackH * power;
+        ctx.fillStyle = power > 0.78 ? '#ff645c' : power > 0.35 ? '#ffe27a' : '#f3f6ff';
+        ctx.fillRect(railX - railW * 0.5, trackTop, railW, fillH);
+      }
+
+      // Cue tip pull handle
+      const knobY = trackTop + trackH * power;
+      const knobW = r.width * 0.74;
+      const knobH = Math.max(5, 7 * s);
+      ctx.fillStyle = charging ? '#ffe27a' : '#f3f6ff';
+      ctx.fillRect(railX - knobW * 0.5, knobY - knobH * 0.5, knobW, knobH);
+      return;
+    }
+
     if (cl.contains('osd-btn') && cl.contains('active')) {
       const r = el.getBoundingClientRect();
       if (r.width > 0) {
@@ -218,7 +403,13 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       return;
     }
 
-    if (cl.contains('menu-card') || cl.contains('result-card') || cl.contains('stages-card')) {
+    if (
+      cl.contains('menu-card') ||
+      cl.contains('result-card') ||
+      cl.contains('stages-card') ||
+      cl.contains('shop-top-bar') ||
+      cl.contains('rogue-tip-box')
+    ) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0) return;
       const isDanger = cl.contains('danger');
@@ -247,7 +438,7 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
     if (cl.contains('primary-btn') || cl.contains('secondary-btn')) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0) return;
-      const hovered = el.matches(':hover');
+      const hovered = el.matches(':hover') || cl.contains('gp-focus');
       const isPrimary = cl.contains('primary-btn');
       const s = this.uiScale;
       const bw = Math.max(1, 2 * s);
@@ -279,12 +470,14 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       cl.contains('stage-card') ||
       cl.contains('result-stat') ||
       cl.contains('online-channel-row') ||
-      cl.contains('online-host-box')
+      cl.contains('online-host-box') ||
+      cl.contains('shop-offer-card') ||
+      cl.contains('shop-owned-pill')
     ) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0) return;
       const isCard = cl.contains('stage-card');
-      const hovered = isCard && el.matches(':hover');
+      const hovered = isCard && (el.matches(':hover') || cl.contains('gp-focus'));
       const active = isCard && cl.contains('active');
       const bw = Math.max(1, 2 * this.uiScale);
 
@@ -414,7 +607,7 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       return { color: '#f3f6ff', alpha: 1 };
     }
     const btn = el.closest('button');
-    if (btn && btn.matches(':hover')) {
+    if (btn && (btn.matches(':hover') || btn.classList.contains('gp-focus'))) {
       return { color: '#ffe27a', alpha: 1 };
     }
 
@@ -423,9 +616,14 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       return { color: '#ff645c', alpha: blinkOn ? 1 : 0.25 };
     }
 
+    if (cl.contains('chips-col')) return { color: '#7cc8ff', alpha: 1 };
+    if (cl.contains('mult-col')) return { color: '#ff6e66', alpha: 1 };
+    if (cl.contains('rarity-uncommon')) return { color: '#5eead4', alpha: 1 };
     if (cl.contains('warn') || cl.contains('error')) return { color: '#ff645c', alpha: 1 };
     if (
       cl.contains('gold') ||
+      cl.contains('cleared') ||
+      cl.contains('rarity-rare') ||
       cl.contains('active-turn') ||
       cl.contains('online-ch-val') ||
       cl.contains('online-room-code') ||
@@ -465,7 +663,8 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       cl.contains('osd-dim-line') ||
       cl.contains('osd-seed') ||
       cl.contains('osd-player-tag') ||
-      cl.contains('osd-online-sub') ||
+      cl.contains('osd-rogue-sub') ||
+      cl.contains('shop-offer-desc') ||
       cl.contains('online-label') ||
       cl.contains('zone') ||
       cl.contains('label') ||

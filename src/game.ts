@@ -1,7 +1,10 @@
+import { AiTurnController } from './ai';
+import type { RimPickMeta } from './artifacts3d';
 import { SoundEngine } from './audio';
 import { EffectsLibrary } from './effects';
 import type { CueTapeFrame, RewindBallTrack } from './effects/vhs-pause-rewind';
-import { TABLES, tableToSvg } from './levels';
+import { GamepadController } from './gamepad';
+import { BALL_RADIUS, TABLES, tableToSvg } from './levels';
 import {
   clearRoomCodeFromUrl,
   MultiplayerSession,
@@ -15,11 +18,21 @@ import {
 import {
   computeShotPreview,
   createBallsForTable,
+  createRoguelikeBallsForTable,
   findSafeBallSpot,
   MAX_SHOT_SPEED,
+  spawnBonusGoldMarbles,
   stepPhysics,
 } from './physics';
 import { randomSeed } from './procgen';
+import {
+  getItemDef,
+  MAX_ARTIFACTS,
+  MAX_CONSUMABLES,
+  type PocketedBallShotRecord,
+  resetShotBallFlags,
+  RoguelikeRunState,
+} from './roguelike';
 import { PoolScene } from './scene';
 import type { BallState, CameraMode, GamePhase, PhysicsEvent, TableDef, Vec2 } from './types';
 
@@ -30,6 +43,15 @@ export class LunarPoolGame {
   private effects: EffectsLibrary;
   private audio = new SoundEngine();
   private mp = new MultiplayerSession();
+  private ai = new AiTurnController();
+  private rogue = new RoguelikeRunState();
+  private gamepad = new GamepadController();
+
+  private roguePocketedRecords: PocketedBallShotRecord[] = [];
+  private activeOneTouchRef: { charges: number } | null = null;
+  private rogueFormulaTimer = 0;
+  private hoveredRimItem: RimPickMeta | null = null;
+  private gpRimCycleIdx = -1;
 
   private phase: GamePhase = 'menu';
   private paused = false;
@@ -57,11 +79,8 @@ export class LunarPoolGame {
   private peerDisconnectedInMatch = false;
 
   // Gameplay state
-  private score = 0;
   private shots = 0;
-  private missedShots = 0;
   private combo = 0;
-  private lives = 3;
   private friction = TABLES[0].defaultFriction;
 
   // Aiming & charging state
@@ -70,11 +89,28 @@ export class LunarPoolGame {
   private strikeTimer = 0;
   private spaceCharging = false;
   private spaceChargeDir = 1;
+  private gpCharging = false;
+  private gpChargeDir = 1;
   private pointerDown = false;
   private pointerRight = false;
   private dragStartTable: Vec2 | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
+
+  // Touchscreen aiming, multi-touch pinch/orbit & dedicated VCR pull-bar state
+  private touchUiEnabled = false;
+  private activeTouches = new Map<number, { x: number; y: number }>();
+  private touchPrimaryId: number | null = null;
+  private touchMode: 'none' | 'aim' | 'orbit' | 'gesture' = 'none';
+  private touchDownX = 0;
+  private touchDownY = 0;
+  private touchDownTime = 0;
+  private touchMovedPx = 0;
+  private touchLastTablePt: Vec2 | null = null;
+  private pinchPrevDist = 0;
+  private pinchPrevMidX = 0;
+  private pinchPrevMidY = 0;
+  private touchPowerPointerId: number | null = null;
 
   // Recorded ball paths for VHS pause + multi-ball rewind on scratch
   private shotTapeHistory = new Map<number, CueTapeFrame[]>();
@@ -92,19 +128,40 @@ export class LunarPoolGame {
   // Loop & tape timer
   private rafId = 0;
   private lastTime = 0;
+  private lastRenderMs = 0;
   private tapeSec = 0;
 
-  // Minimal VCR OSD status badge (PLAY / WAIT / PAUSE / REW) + Online 1v1 top-right score
+  // Minimal VCR OSD status badge (PLAY / P1 / P2 / ANTE / PAUSE / REW) + Online & Roguelike HUD
   private elOsdStatus = document.getElementById('osd-status')!;
+  private elOsdRogueBlind = document.getElementById('osd-rogue-blind')!;
   private elOsdOnlineHud = document.getElementById('osd-online-hud')!;
+  private elOsdRogueHud = document.getElementById('osd-rogue-hud')!;
+  private elOsdRogueScore = document.getElementById('osd-rogue-score')!;
+  private elOsdRogueMeta = document.getElementById('osd-rogue-meta')!;
+  private elOsdRogueFormula = document.getElementById('osd-rogue-formula')!;
+  private elOsdRogueChips = document.getElementById('osd-rogue-chips')!;
+  private elOsdRogueMult = document.getElementById('osd-rogue-mult')!;
+  private elOsdRogueTotal = document.getElementById('osd-rogue-total')!;
+  private elOsdRogueTags = document.getElementById('osd-rogue-tags')!;
+  private elOsdWaiting = document.getElementById('osd-waiting')!;
+  private elOsdRogueTip = document.getElementById('osd-rogue-tip')!;
+  private elTouchControls = document.getElementById('touch-controls')!;
+  private elBtnTouchCam = document.getElementById('btn-touch-cam')!;
+  private elTouchPowerTrack = document.getElementById('touch-power-track')!;
   private elOsdP1Score = document.getElementById('osd-p1-score')!;
   private elOsdP2Score = document.getElementById('osd-p2-score')!;
-  private elOsdOnlineSub = document.getElementById('osd-online-sub')!;
 
   private elOverlayMenu = document.getElementById('overlay-menu')!;
   private elMainMenuItems = Array.from(
     document.querySelectorAll<HTMLButtonElement>('#main-menu-list .vcr-menu-item')
   );
+  private elOverlayShop = document.getElementById('overlay-shop')!;
+  private elShopTitle = document.getElementById('shop-title')!;
+  private elShopPayout = document.getElementById('shop-payout')!;
+  private elShopCoins = document.getElementById('shop-coins')!;
+  private elBtnShopReroll = document.getElementById('btn-shop-reroll')!;
+  private elShopOffersRow = document.getElementById('shop-offers-row')!;
+  private elShopOwnedRow = document.getElementById('shop-owned-row')!;
   private elOverlayOnline = document.getElementById('overlay-online')!;
   private elOnlineChannelName = document.getElementById('online-channel-name')!;
   private elOnlineRoomCode = document.getElementById('online-room-code')!;
@@ -122,6 +179,8 @@ export class LunarPoolGame {
   private elClearStats = document.getElementById('clear-stats')!;
   private elClearTitle = document.getElementById('clear-title')!;
   private elClearEyebrow = document.getElementById('clear-eyebrow')!;
+  private elGameoverEyebrow = document.getElementById('gameover-eyebrow')!;
+  private elGameoverTitle = document.getElementById('gameover-title')!;
   private elGameoverStats = document.getElementById('gameover-stats')!;
   private elBtnNextStage = document.getElementById('btn-next-stage')!;
   private elBtnReplayStage = document.getElementById('btn-replay-stage')!;
@@ -135,15 +194,22 @@ export class LunarPoolGame {
     this.effects.camcorder.bindDOM();
     this.buildStagePicker();
     this.bindMultiplayerCallbacks();
+    this.touchUiEnabled =
+      window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
     this.loadStage(0, true);
     this.bindUI(canvas);
     this.checkAutoJoinInviteUrl();
     this.lastTime = performance.now();
+    this.lastRenderMs = 0;
     this.loop(this.lastTime);
   }
 
   private isMyTurn(): boolean {
-    if (!this.onlineMatchActive) return true;
+    if (this.rogue.active) return true;
+    if (!this.onlineMatchActive) {
+      // Singleplayer 1v1: Human is P1, AI is P2
+      return this.onlineTurn === 1;
+    }
     if (this.peerDisconnectedInMatch) return false;
     return this.onlineTurn === this.mp.localPlayer;
   }
@@ -155,8 +221,16 @@ export class LunarPoolGame {
     );
   }
 
+  private getActiveCueBalls(): BallState[] {
+    return this.balls.filter((b) => b.isCue && b.active && !b.pocketing);
+  }
+
   private getCueBall(): BallState | undefined {
-    return this.balls.find((b) => b.isCue);
+    return this.getActiveCueBalls()[0] ?? this.balls.find((b) => b.isCue);
+  }
+
+  private getSecondaryCueBall(): BallState | undefined {
+    return this.getActiveCueBalls()[1];
   }
 
   private remainingObjectBalls(): number {
@@ -165,17 +239,25 @@ export class LunarPoolGame {
 
   private loadStage(index: number, keepMenu = false, explicitSeed?: number): void {
     this.setPaused(false);
+    this.ai.cancel();
     this.stageIndex = (index + TABLES.length) % TABLES.length;
     this.table = TABLES[this.stageIndex];
     this.balls = createBallsForTable(this.table);
     this.shots = 0;
-    this.missedShots = 0;
     this.combo = 0;
     this.power = 0;
+    if (!this.onlineMatchActive) {
+      this.p1Balls = 0;
+      this.p2Balls = 0;
+      this.onlineTurn = 1;
+      this.activeShooter = 1;
+    }
     this.physicsAccum = 0;
     this.passiveSettleWaitTimer = 0;
     this.spaceCharging = false;
+    this.gpCharging = false;
     this.pointerDown = false;
+    this.touchPowerPointerId = null;
     this.dragStartTable = null;
     this.shotTapeHistory.clear();
     this.shotPocketedIds.clear();
@@ -201,6 +283,8 @@ export class LunarPoolGame {
     this.remoteCharging = false;
 
     this.scene.loadTable(this.table, this.balls, seed);
+    this.scene.setSealedPockets(this.table, new Set());
+    this.scene.syncRoguelike3D(false, [], [], [], false);
     this.audio.setLocationAcoustics(this.table.theme.biome, this.table.id, seed);
     if (!keepMenu) {
       this.effects.camcorder.triggerIntroZoom();
@@ -209,6 +293,277 @@ export class LunarPoolGame {
     this.setPhase(keepMenu ? 'menu' : 'aiming');
     this.updateHUD();
     this.highlightStageCard();
+  }
+
+  private startRoguelikeRun(): void {
+    this.setPaused(false);
+    this.ai.cancel();
+    this.rogue.startNewRun(TABLES.length);
+    this.loadCurrentRoguelikeBlind();
+  }
+
+  private loadCurrentRoguelikeBlind(): void {
+    this.setPaused(false);
+    this.ai.cancel();
+    this.stageIndex = this.rogue.stageIndex;
+    this.table = TABLES[this.stageIndex];
+    this.rogue.configureSealedPockets(this.table);
+    this.friction = this.rogue.getEffectiveFriction(this.table);
+
+    const extraBalls = this.rogue.countArtifact('scissors') * 2;
+    const twinCue = this.rogue.hasArtifact('twin_cue');
+    this.balls = createRoguelikeBallsForTable(this.table, extraBalls, twinCue);
+
+    this.shots = 0;
+    this.combo = 0;
+    this.power = 0;
+    this.rogueFormulaTimer = 0;
+    this.hoveredRimItem = null;
+    this.scene.setHoveredRoguelikeItem(null);
+    this.physicsAccum = 0;
+    this.passiveSettleWaitTimer = 0;
+    this.spaceCharging = false;
+    this.gpCharging = false;
+    this.pointerDown = false;
+    this.touchPowerPointerId = null;
+    this.dragStartTable = null;
+    this.shotTapeHistory.clear();
+    this.shotPocketedIds.clear();
+    this.scratchDropTimer = -1;
+    this.effects.vhsRewind.cancel();
+    this.audio.stopVhsRewind();
+
+    const seed = randomSeed();
+    const cue = this.getCueBall();
+    const firstObj = this.balls.find((b) => !b.isCue);
+    if (cue && firstObj) {
+      const dx = firstObj.x - cue.x;
+      const dz = firstObj.z - cue.z;
+      const l = Math.hypot(dx, dz) || 1;
+      this.aimDir = { x: dx / l, z: dz / l };
+    } else {
+      this.aimDir = { x: 1, z: 0 };
+    }
+
+    this.scene.loadTable(this.table, this.balls, seed);
+    this.scene.setSealedPockets(this.table, this.rogue.sealedPocketIds);
+    this.syncRoguelikeScene3D(false);
+    this.audio.setLocationAcoustics(this.table.theme.biome, this.table.id, seed);
+    this.effects.camcorder.triggerIntroZoom();
+    this.effects.triggerRoomRerollGlitch();
+    this.setPhase('aiming');
+    this.updateHUD();
+  }
+
+  private syncRoguelikeScene3D(inShop: boolean): void {
+    this.scene.syncRoguelike3D(
+      this.rogue.active,
+      this.rogue.artifacts,
+      this.rogue.consumables,
+      this.rogue.shopOffers,
+      inShop
+    );
+  }
+
+  private respawnRoguelikeObjectBalls(): void {
+    const activeCues = this.getActiveCueBalls();
+    const extraBalls = this.rogue.countArtifact('scissors') * 2;
+    const twinCue = this.rogue.hasArtifact('twin_cue');
+    const fresh = createRoguelikeBallsForTable(this.table, extraBalls, twinCue);
+
+    if (activeCues.length > 0) {
+      const keptObjs = fresh.filter((b) => !b.isCue);
+      const occupied: Vec2[] = activeCues.map((c) => ({ x: c.x, z: c.z }));
+      for (const obj of keptObjs) {
+        const spot = findSafeBallSpot(this.table, occupied, { x: obj.x, z: obj.z });
+        obj.x = spot.x;
+        obj.z = spot.z;
+        occupied.push(spot);
+      }
+      // Also restore 2nd twin cue ball if it was missing
+      if (twinCue && activeCues.length < 2) {
+        const c0 = activeCues[0];
+        const spot = findSafeBallSpot(this.table, occupied, {
+          x: c0.x + BALL_RADIUS * 2.4,
+          z: c0.z,
+        });
+        activeCues.push({
+          id: 900,
+          num: 0,
+          isCue: true,
+          x: spot.x,
+          y: BALL_RADIUS,
+          z: spot.z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          active: true,
+          pocketing: false,
+          pocketId: null,
+          pocketTimer: 0,
+          pocketCenter: null,
+          spinX: 0,
+          spinY: 0,
+          spinZ: 0,
+        });
+      }
+      this.balls = [...activeCues, ...keptObjs];
+    } else {
+      this.balls = fresh;
+    }
+
+    this.scene.replaceBalls(this.balls);
+    this.effects.triggerRoomRerollGlitch();
+  }
+
+  private openRoguelikeShop(): void {
+    this.rogue.completeBlindAndOpenShop();
+    this.hoveredRimItem = null;
+    this.scene.setHoveredRoguelikeItem(null);
+    this.syncRoguelikeScene3D(true);
+    this.renderShopUI();
+    this.setPhase('roguelike_shop');
+  }
+
+  private renderShopUI(): void {
+    this.elShopTitle.textContent = `LIMINAL SHOP // ANTE ${this.rogue.ante} (${this.rogue.artifacts.length}/${MAX_ARTIFACTS} ARTIFACTS)`;
+    this.elShopPayout.textContent = this.rogue.lastPayoutSummary || 'BLIND CLEARED';
+    this.elShopCoins.textContent = `$${String(this.rogue.coins).padStart(2, '0')}`;
+    this.elBtnShopReroll.textContent = `REROLL $${this.rogue.rerollCost}`;
+
+    this.elShopOffersRow.innerHTML = '';
+    this.rogue.shopOffers.forEach((offer, idx) => {
+      const card = document.createElement('div');
+      card.className = 'shop-offer-card';
+      const rarityClass =
+        offer.item.rarity === 'rare'
+          ? 'rarity-rare'
+          : offer.item.rarity === 'uncommon'
+            ? 'rarity-uncommon'
+            : '';
+      const check = this.rogue.canBuyOffer(idx);
+      const btnLabel = offer.sold
+        ? 'SOLD'
+        : check.ok
+          ? `BUY $${offer.item.cost}`
+          : check.reason === 'NOT ENOUGH $'
+            ? `NEED $${offer.item.cost}`
+            : 'SLOTS FULL';
+
+      card.innerHTML = `
+        <div class="shop-offer-head">
+          <span class="${rarityClass}">${offer.item.name}</span>
+          <span class="gold">$${offer.item.cost}</span>
+        </div>
+        <div class="shop-offer-desc">${offer.item.shortDesc}</div>
+      `;
+      const btn = document.createElement('button');
+      btn.className = check.ok ? 'primary-btn' : 'secondary-btn';
+      btn.textContent = btnLabel;
+      btn.disabled = !check.ok;
+      btn.addEventListener('click', () => {
+        this.handleShopBuy(idx);
+      });
+      card.appendChild(btn);
+      this.elShopOffersRow.appendChild(card);
+    });
+
+    this.elShopOwnedRow.innerHTML = '';
+    this.rogue.artifacts.forEach((artId, idx) => {
+      const def = getItemDef(artId);
+      const pill = document.createElement('div');
+      pill.className = 'shop-owned-pill';
+      pill.innerHTML = `<span>${def.name}</span>`;
+      const sellBtn = document.createElement('button');
+      sellBtn.className = 'osd-btn';
+      sellBtn.textContent = `[SELL $${def.sellValue}]`;
+      sellBtn.addEventListener('click', () => {
+        this.handleShopSellArtifact(idx);
+      });
+      pill.appendChild(sellBtn);
+      this.elShopOwnedRow.appendChild(pill);
+    });
+
+    this.rogue.consumables.forEach((conId, idx) => {
+      const def = getItemDef(conId);
+      const pill = document.createElement('div');
+      pill.className = 'shop-owned-pill';
+      pill.innerHTML = `<span class="rarity-uncommon">${def.name}</span>`;
+      const sellBtn = document.createElement('button');
+      sellBtn.className = 'osd-btn';
+      sellBtn.textContent = `[SELL $${def.sellValue}]`;
+      sellBtn.addEventListener('click', () => {
+        this.handleShopSellConsumable(idx);
+      });
+      pill.appendChild(sellBtn);
+      this.elShopOwnedRow.appendChild(pill);
+    });
+  }
+
+  private handleShopBuy(idx: number): void {
+    this.audio.unlock();
+    if (this.rogue.buyOffer(idx)) {
+      this.audio.playMenuTransition();
+      this.syncRoguelikeScene3D(true);
+      this.renderShopUI();
+      this.updateHUD();
+    } else {
+      this.audio.playUiClick();
+    }
+  }
+
+  private handleShopSellArtifact(idx: number): void {
+    this.audio.unlock();
+    if (this.rogue.sellArtifact(idx) > 0) {
+      this.audio.playUiClick();
+      this.syncRoguelikeScene3D(true);
+      this.renderShopUI();
+      this.updateHUD();
+    }
+  }
+
+  private handleShopSellConsumable(idx: number): void {
+    this.audio.unlock();
+    if (this.rogue.sellConsumable(idx) > 0) {
+      this.audio.playUiClick();
+      this.syncRoguelikeScene3D(true);
+      this.renderShopUI();
+      this.updateHUD();
+    }
+  }
+
+  private useRoguelikeConsumable(slotIdx: number): void {
+    if (!this.rogue.active || this.phase !== 'aiming') return;
+    const used = this.rogue.consumeSlot(slotIdx);
+    if (!used) return;
+    this.audio.unlock();
+    this.audio.playMenuTransition();
+
+    if (used === 'glass_marble') {
+      const added = spawnBonusGoldMarbles(this.table, this.balls, 3);
+      this.scene.spawnBallMeshes(added);
+      this.effects.triggerRoomRerollGlitch();
+    }
+
+    this.hoveredRimItem = null;
+    this.scene.setHoveredRoguelikeItem(null);
+    this.syncRoguelikeScene3D(false);
+    this.updateHUD();
+  }
+
+  private triggerRoguelikeGameOver(): void {
+    this.audio.playScratch();
+    this.effects.triggerGameOverGlitch();
+    this.elGameoverEyebrow.textContent = `ROGUELIKE RUN ENDED • ANTE ${this.rogue.ante}`;
+    this.elGameoverTitle.textContent = 'OUT OF SHOTS';
+    this.elGameoverStats.innerHTML = `
+      <div class="result-stat"><span class="label">SCORE / TARGET</span><span class="value">${this.rogue.roundScore} / ${this.rogue.targetScore}</span></div>
+      <div class="result-stat"><span class="label">ANTE / BLIND</span><span class="value">ANTE ${this.rogue.ante} • ${this.rogue.getBlindLabel()}</span></div>
+      <div class="result-stat"><span class="label">BEST SHOT</span><span class="value">${this.rogue.bestShotScore}</span></div>
+      <div class="result-stat"><span class="label">BLINDS CLEARED</span><span class="value">${this.rogue.blindsCleared}</span></div>
+    `;
+    this.setPhase('game_over');
+    this.updateHUD();
   }
 
   private blurActiveElement(): void {
@@ -227,10 +582,11 @@ export class LunarPoolGame {
     if (phase !== 'menu' && phase !== 'stage_clear' && phase !== 'game_over') {
       this.blurActiveElement();
     }
-    const inHud = phase !== 'menu';
+    const inHud = phase !== 'menu' && phase !== 'roguelike_shop';
     this.elOsdStatus.classList.toggle('hidden', !inHud);
 
     this.elOverlayMenu.classList.toggle('visible', phase === 'menu');
+    this.elOverlayShop.classList.toggle('visible', phase === 'roguelike_shop');
     this.elOverlayClear.classList.toggle('visible', phase === 'stage_clear');
     this.elOverlayGameover.classList.toggle('visible', phase === 'game_over');
     this.syncMenuOrPauseEffects();
@@ -240,6 +596,7 @@ export class LunarPoolGame {
   private setPaused(next: boolean): void {
     if (
       this.phase === 'menu' ||
+      this.phase === 'roguelike_shop' ||
       this.phase === 'stage_clear' ||
       this.phase === 'game_over' ||
       this.phase === 'scratch_vhs'
@@ -252,11 +609,18 @@ export class LunarPoolGame {
     if (this.paused) {
       this.pointerDown = false;
       this.spaceCharging = false;
-      this.elPauseSubtitle.textContent = this.onlineMatchActive
-        ? `ONLINE 1V1 • ROOM ${this.mp.roomCode}`
-        : `${this.table.zoneCode} • ${this.table.name}`;
+      this.gpCharging = false;
+      this.touchPowerPointerId = null;
+      this.elPauseSubtitle.textContent = this.rogue.active
+        ? `ROGUELIKE • ANTE ${this.rogue.ante} (${this.rogue.getBlindLabel()})`
+        : this.onlineMatchActive
+          ? `ONLINE 1V1 • ROOM ${this.mp.roomCode}`
+          : `${this.table.zoneCode} • ${this.table.name}`;
       this.elBtnPauseRestart.classList.toggle('hidden', this.onlineMatchActive);
-      this.elBtnPauseStages.classList.toggle('hidden', this.onlineMatchActive);
+      this.elBtnPauseStages.classList.toggle(
+        'hidden',
+        this.onlineMatchActive || this.rogue.active
+      );
     } else {
       this.blurActiveElement();
     }
@@ -289,32 +653,142 @@ export class LunarPoolGame {
       ? 'REW'
       : isPausedState
         ? 'PAUSE'
-        : this.onlineMatchActive && !this.isMyTurn()
-          ? 'WAIT'
-          : 'PLAY';
+        : this.rogue.active
+          ? `ANTE ${this.rogue.ante}`
+          : `P${this.onlineTurn}`;
+
+    const showRogueSub =
+      this.rogue.active && this.phase !== 'menu' && this.phase !== 'roguelike_shop';
+    this.elOsdRogueBlind.classList.toggle('hidden', !showRogueSub);
+    if (showRogueSub) {
+      this.elOsdRogueBlind.textContent = this.rogue.getBlindLabel();
+    }
+
+    const showWaiting =
+      !this.rogue.active &&
+      (!this.onlineMatchActive || !this.peerDisconnectedInMatch) &&
+      !this.isMyTurn() &&
+      !isPausedState &&
+      this.phase !== 'menu' &&
+      this.phase !== 'stage_clear' &&
+      this.phase !== 'game_over';
+    this.elOsdWaiting.classList.toggle('hidden', !showWaiting);
 
     this.effects.setOverlayState(isTextGlitch, isOverlayScreen);
   }
 
   private updateHUD(): void {
-    const showOnline = this.onlineMatchActive && this.phase !== 'menu';
-    this.elOsdOnlineHud.classList.toggle('hidden', !showOnline);
-    if (showOnline) {
+    const inGame = this.phase !== 'menu' && this.phase !== 'roguelike_shop';
+    const showDuelScore = !this.rogue.active && inGame;
+    this.elOsdOnlineHud.classList.toggle('hidden', !showDuelScore);
+    if (showDuelScore) {
       this.elOsdP1Score.textContent = `P1 ${String(this.p1Balls).padStart(2, '0')}`;
       this.elOsdP2Score.textContent = `${String(this.p2Balls).padStart(2, '0')} P2`;
       this.elOsdP1Score.classList.toggle('active-turn', this.onlineTurn === 1);
       this.elOsdP2Score.classList.toggle('active-turn', this.onlineTurn === 2);
+    }
 
-      if (this.peerDisconnectedInMatch) {
-        this.elOsdOnlineSub.textContent = 'OPPONENT LEFT // ESC FOR MENU';
-        this.elOsdOnlineSub.classList.add('warn');
-      } else {
-        const turnInfo = this.isMyTurn() ? 'YOUR SHOT' : `P${this.onlineTurn} TURN`;
-        this.elOsdOnlineSub.textContent = `YOU P${this.mp.localPlayer} • ${turnInfo}`;
-        this.elOsdOnlineSub.classList.remove('warn');
+    const showRogueHud = this.rogue.active && inGame;
+    this.elOsdRogueHud.classList.toggle('hidden', !showRogueHud);
+    if (showRogueHud) {
+      this.elOsdRogueScore.textContent = `${String(this.rogue.roundScore).padStart(4, '0')} / ${String(
+        this.rogue.targetScore
+      ).padStart(4, '0')}`;
+      this.elOsdRogueScore.classList.toggle(
+        'cleared',
+        this.rogue.roundScore >= this.rogue.targetScore
+      );
+
+      const extras: string[] = [];
+      const mag = this.rogue.previewIdleMagnetCharges();
+      if (mag > 0) extras.push(`MAG X${mag}`);
+      if (this.rogue.candleDoubleNextShot) extras.push('CANDLE X2');
+      if (this.rogue.streak >= 2) extras.push(`STRK ${this.rogue.streak}`);
+      const suffix = extras.length > 0 ? ` • ${extras.join(' • ')}` : '';
+      this.elOsdRogueMeta.textContent = `SHOTS ${String(this.rogue.shotsLeft).padStart(
+        2,
+        '0'
+      )} • $${String(this.rogue.coins).padStart(2, '0')}${suffix}`;
+
+      const bd = this.rogue.lastShotBreakdown;
+      const showBd = Boolean(bd && this.rogueFormulaTimer > 0);
+      this.elOsdRogueFormula.classList.toggle('hidden', !showBd);
+      this.elOsdRogueTags.classList.toggle('hidden', !showBd || !bd || bd.tags.length === 0);
+      if (showBd && bd) {
+        this.elOsdRogueChips.textContent = String(bd.chips);
+        this.elOsdRogueMult.textContent = String(bd.mult);
+        this.elOsdRogueTotal.textContent = `+${bd.total}`;
+        this.elOsdRogueTags.textContent = bd.tags.join(' • ');
       }
     }
+
+    this.updateTouchControlsHUD();
+    this.updateRogueHoverTip();
     this.syncMenuOrPauseEffects();
+  }
+
+  private enableTouchUi(): void {
+    if (!this.touchUiEnabled) {
+      this.touchUiEnabled = true;
+      this.updateTouchControlsHUD();
+    }
+  }
+
+  private updateTouchControlsHUD(): void {
+    const showTouch =
+      this.touchUiEnabled &&
+      !this.paused &&
+      !this.isSubModalOpen() &&
+      (this.phase === 'aiming' ||
+        this.phase === 'charging' ||
+        this.phase === 'striking' ||
+        this.phase === 'simulating');
+    this.elTouchControls.classList.toggle('hidden', !showTouch);
+    if (!showTouch) return;
+
+    const camLabel =
+      this.scene.camMode === 'top' ? 'TOP' : this.scene.camMode === 'cue' ? 'CUE' : 'ORBIT';
+    this.elBtnTouchCam.textContent = `CAM: ${camLabel}`;
+
+    const canPull =
+      this.isMyTurn() && (this.phase === 'aiming' || this.phase === 'charging');
+    this.elTouchPowerTrack.classList.toggle('hidden', !canPull);
+    this.elTouchPowerTrack.classList.toggle('charging', this.phase === 'charging');
+    this.elTouchPowerTrack.dataset.power = this.power.toFixed(2);
+  }
+
+  private updateRogueHoverTip(): void {
+    if (
+      !this.rogue.active ||
+      this.paused ||
+      (this.phase !== 'aiming' && this.phase !== 'roguelike_shop') ||
+      !this.hoveredRimItem
+    ) {
+      this.elOsdRogueTip.classList.add('hidden');
+      return;
+    }
+
+    const hit = this.hoveredRimItem;
+    const def = getItemDef(hit.itemId);
+    let action = '';
+    if (this.phase === 'roguelike_shop') {
+      action =
+        hit.kind === 'shop'
+          ? this.touchUiEnabled
+            ? ` [TAP AGAIN: BUY $${def.cost}]`
+            : ` [CLICK: BUY $${def.cost}]`
+          : this.touchUiEnabled
+            ? ` [TAP AGAIN: SELL $${def.sellValue}]`
+            : ` [CLICK: SELL $${def.sellValue}]`;
+    } else if (hit.kind === 'consumable') {
+      action = this.touchUiEnabled
+        ? ` [TAP AGAIN: USE]`
+        : ` [CLICK / X / KEY ${hit.index + 1}: USE]`;
+    } else {
+      action = ` [${this.rogue.artifacts.length}/${MAX_ARTIFACTS} RIM]`;
+    }
+    this.elOsdRogueTip.textContent = `[${def.rarity.toUpperCase()}] ${def.name} — ${def.shortDesc}${action}`;
+    this.elOsdRogueTip.classList.remove('hidden');
   }
 
   private serializeBalls(): SerializedBallPose[] {
@@ -374,6 +848,7 @@ export class LunarPoolGame {
   }
 
   private startOnlineMatch(stageIdx: number, seed: number, startingTurn: PlayerNum): void {
+    this.rogue.active = false;
     this.elOverlayOnline.classList.remove('visible');
     this.elOverlayStages.classList.remove('visible');
     this.elOverlayClear.classList.remove('visible');
@@ -385,10 +860,11 @@ export class LunarPoolGame {
     this.activeShooter = startingTurn;
     this.p1Balls = 0;
     this.p2Balls = 0;
-    this.lives = 99;
     this.pendingRemoteSettle = null;
     this.pendingRemoteRewind = null;
     this.loadStage(this.onlineLobbyStageIdx, false, seed);
+    this.onlineTurn = startingTurn;
+    this.activeShooter = startingTurn;
     this.elBtnReplayStage.textContent = 'REMATCH';
     this.updateHUD();
   }
@@ -625,8 +1101,8 @@ export class LunarPoolGame {
           this.mp.disconnect(true);
           this.onlineMatchActive = false;
         }
-        this.elBtnReplayStage.textContent = 'REPLAY';
-        this.lives = 3;
+        this.rogue.active = false;
+        this.elBtnReplayStage.textContent = 'REMATCH';
         this.loadStage(i, false);
       });
       this.elStagesGrid.appendChild(btn);
@@ -648,7 +1124,11 @@ export class LunarPoolGame {
       return;
     }
 
-    this.activeShooter = this.onlineMatchActive ? this.mp.localPlayer : 1;
+    this.ai.cancel();
+    if (this.rogue.active) {
+      this.rogue.shotsLeft = Math.max(0, this.rogue.shotsLeft - 1);
+    }
+    this.activeShooter = this.onlineMatchActive ? this.mp.localPlayer : this.onlineTurn;
     if (this.onlineMatchActive) {
       this.mp.send({
         type: 'shot',
@@ -661,6 +1141,7 @@ export class LunarPoolGame {
     }
 
     this.shotPocketed = [];
+    this.roguePocketedRecords = [];
     this.shotPocketedIds.clear();
     this.shotScratched = false;
     this.scratchDropTimer = -1;
@@ -673,8 +1154,11 @@ export class LunarPoolGame {
   }
 
   private executeCueImpact(): void {
-    const cue = this.getCueBall();
-    if (!cue) return;
+    const activeCues = this.getActiveCueBalls();
+    if (activeCues.length === 0) return;
+    resetShotBallFlags(this.balls);
+    this.activeOneTouchRef = this.rogue.active ? this.rogue.prepareShotCharges() : null;
+
     this.shotTapeHistory.clear();
     for (const b of this.balls) {
       if (b.active) {
@@ -685,8 +1169,15 @@ export class LunarPoolGame {
 
     const hitPower = this.power;
     const speed = (0.14 + Math.pow(hitPower, 1.15) * 0.86) * MAX_SHOT_SPEED;
-    cue.vx = this.aimDir.x * speed;
-    cue.vz = this.aimDir.z * speed;
+    const baseAngle = Math.atan2(this.aimDir.z, this.aimDir.x);
+
+    activeCues.forEach((cBall, idx) => {
+      // Twin Cue fires both white cue balls simultaneously along aimDir with subtle fan clearance
+      const fanOffset = activeCues.length > 1 ? (idx === 0 ? 0 : 0.022) : 0;
+      const spdScale = idx === 0 ? 1.0 : 0.985;
+      cBall.vx = Math.cos(baseAngle + fanOffset) * speed * spdScale;
+      cBall.vz = Math.sin(baseAngle + fanOffset) * speed * spdScale;
+    });
     this.audio.playCueStrike(hitPower);
     this.effects.camcorder.addImpactJolt(hitPower * 0.75);
     if (hitPower > 0.68) {
@@ -704,7 +1195,9 @@ export class LunarPoolGame {
       for (const l of forcedLandings) rewindingIds.add(l.id);
     } else {
       for (const b of this.balls) {
-        if (b.isCue || this.shotPocketedIds.has(b.id) || b.pocketing) {
+        const cueFell = b.isCue && (this.shotPocketedIds.has(b.id) || b.pocketing || !b.active);
+        const objFell = !b.isCue && (this.shotPocketedIds.has(b.id) || b.pocketing);
+        if (cueFell || objFell) {
           if (this.shotTapeHistory.has(b.id)) {
             rewindingIds.add(b.id);
           }
@@ -725,36 +1218,12 @@ export class LunarPoolGame {
     }
 
     this.shotPocketed = [];
+    this.roguePocketedRecords = [];
     this.shotPocketedIds.clear();
     this.combo = 0;
-
-    if (!this.onlineMatchActive) {
-      this.lives -= 1;
-      this.score = Math.max(0, this.score - 100);
-      this.updateHUD();
-
-      if (this.lives <= 0) {
-        // Restore pocketed object balls to count accurately in BALLS LEFT on fatal foul
-        for (const b of this.balls) {
-          if (!b.isCue && rewindingIds.has(b.id)) {
-            b.active = true;
-            b.pocketing = false;
-          }
-        }
-        const remaining = this.remainingObjectBalls();
-        this.effects.triggerGameOverGlitch();
-        this.audio.playScratch();
-        this.elGameoverStats.innerHTML = `
-          <div class="result-stat"><span class="label">CHANNEL</span><span class="value">CH${String(
-            this.stageIndex + 1
-          ).padStart(2, '0')} ${this.table.name}</span></div>
-          <div class="result-stat"><span class="label">SCORE</span><span class="value">${this.score}</span></div>
-          <div class="result-stat"><span class="label">BALLS LEFT</span><span class="value">${remaining}</span></div>
-          <div class="result-stat"><span class="label">SHOTS</span><span class="value">${this.shots}</span></div>
-        `;
-        this.setPhase('game_over');
-        return;
-      }
+    if (this.rogue.active) {
+      this.rogue.onScratchFoul();
+      this.rogueFormulaTimer = 2.4;
     }
 
     // Build synchronized rewind tracks for all pocketed object balls + the white cue ball
@@ -789,8 +1258,12 @@ export class LunarPoolGame {
       });
     }
 
-    // In Online 1v1, scratching forfeits the turn to the opponent after the synchronized VHS rewind
-    if (this.onlineMatchActive && !forcedLandings && this.activeShooter === this.mp.localPlayer) {
+    // Scratching forfeits the turn to the other player (P2 AI in solo, opponent in online)
+    if (this.rogue.active) {
+      // Solo Roguelike keeps player control; shot count was already spent
+    } else if (!this.onlineMatchActive) {
+      this.onlineTurn = this.activeShooter === 1 ? 2 : 1;
+    } else if (!forcedLandings && this.activeShooter === this.mp.localPlayer) {
       const nextTurn: PlayerNum = this.activeShooter === 1 ? 2 : 1;
       this.onlineTurn = nextTurn;
       this.mp.send({
@@ -815,20 +1288,52 @@ export class LunarPoolGame {
 
   private handleShotFinished(): void {
     const remaining = this.remainingObjectBalls();
-    const cue = this.getCueBall();
+    const anyActiveCue = this.getActiveCueBalls().length > 0;
 
-    if (this.shotScratched || !cue || !cue.active) {
+    if (this.shotScratched || !anyActiveCue) {
       this.beginScratchVhsRewind();
       return;
     }
 
-    if (this.onlineMatchActive) {
-      const pocketedCount = this.shotPocketed.length;
-      if (pocketedCount > 0) {
-        if (this.activeShooter === 1) this.p1Balls += pocketedCount;
-        else this.p2Balls += pocketedCount;
+    if (this.rogue.active) {
+      const rackCleared = remaining === 0;
+      const bd = this.rogue.evaluateShot(this.roguePocketedRecords, rackCleared);
+      this.rogueFormulaTimer = 3.2;
+      for (const slotIdx of bd.triggeredArtifactSlots) {
+        this.scene.pulseRoguelikeArtifact(slotIdx);
       }
 
+      if (this.rogue.roundScore >= this.rogue.targetScore) {
+        this.audio.playStageClear();
+        this.effects.triggerStageClear();
+        this.openRoguelikeShop();
+        return;
+      }
+
+      if (this.rogue.shotsLeft <= 0) {
+        this.triggerRoguelikeGameOver();
+        return;
+      }
+
+      if (rackCleared) {
+        this.respawnRoguelikeObjectBalls();
+      }
+
+      this.setPhase('aiming');
+      this.updateHUD();
+      return;
+    }
+
+    const pocketedCount = this.shotPocketed.length;
+    if (pocketedCount > 0) {
+      this.combo += pocketedCount;
+      if (this.activeShooter === 1) this.p1Balls += pocketedCount;
+      else this.p2Balls += pocketedCount;
+    } else {
+      this.combo = 0;
+    }
+
+    if (this.onlineMatchActive) {
       if (remaining === 0) {
         const tiebreakWin = this.p1Balls === this.p2Balls;
         const winner: PlayerNum =
@@ -869,45 +1374,55 @@ export class LunarPoolGame {
       return;
     }
 
-    if (this.shotPocketed.length > 0) {
-      const gainedCombo = this.shotPocketed.length;
-      let shotPoints = 0;
-      for (let i = 0; i < gainedCombo; i++) {
-        this.combo += 1;
-        const mult = Math.min(8, this.combo);
-        shotPoints += 100 * mult;
-      }
-      this.score += shotPoints;
-    } else {
-      this.combo = 0;
-      this.missedShots += 1;
-    }
-
+    // Singleplayer 1v1 (P1 Human vs P2 AI)
     if (remaining === 0) {
-      const perfectBonus = this.missedShots === 0 ? 500 : 0;
-      const parBonus = this.shots <= this.table.par ? (this.table.par - this.shots + 1) * 120 : 0;
-      const stageBonus = 200 + perfectBonus + parBonus;
-      this.score += stageBonus;
-      this.audio.playStageClear();
-      this.effects.triggerStageClear();
+      const tiebreakWin = this.p1Balls === this.p2Balls;
+      const winner: PlayerNum =
+        this.p1Balls > this.p2Balls
+          ? 1
+          : this.p2Balls > this.p1Balls
+            ? 2
+            : this.activeShooter;
 
-      const isLast = this.stageIndex === TABLES.length - 1;
-      this.elClearEyebrow.textContent = isLast
-        ? 'ALL 10 CHANNELS CLEARED'
-        : `${this.table.zoneCode} • CLEARED`;
-      this.elClearTitle.textContent = perfectBonus > 0 ? 'PERFECT CLEAR' : 'PASSAGE OPEN';
-      this.elBtnNextStage.textContent = isLast ? 'RESTART TAPE' : 'NEXT CH ▸';
-      this.elClearStats.innerHTML = `
-        <div class="result-stat"><span class="label">SHOTS</span><span class="value">${this.shots} (PAR ${this.table.par})</span></div>
-        <div class="result-stat"><span class="label">CLEAR BONUS</span><span class="value">+${stageBonus}</span></div>
-        <div class="result-stat"><span class="label">PERFECT</span><span class="value">${perfectBonus > 0 ? '+500' : '--'}</span></div>
-        <div class="result-stat"><span class="label">SCORE</span><span class="value">${this.score}</span></div>
+      const statsHtml = `
+        <div class="result-stat"><span class="label">P1 BALLS</span><span class="value">${this.p1Balls}</span></div>
+        <div class="result-stat"><span class="label">P2 AI BALLS</span><span class="value">${this.p2Balls}</span></div>
+        <div class="result-stat"><span class="label">CHANNEL</span><span class="value">CH${String(
+          this.stageIndex + 1
+        ).padStart(2, '0')} ${this.table.name}</span></div>
+        <div class="result-stat"><span class="label">TOTAL SHOTS</span><span class="value">${this.shots}</span></div>
       `;
-      this.setPhase('stage_clear');
+
+      if (winner === 1) {
+        this.audio.playStageClear();
+        this.effects.triggerStageClear();
+        const isLast = this.stageIndex === TABLES.length - 1;
+        this.elClearEyebrow.textContent = tiebreakWin
+          ? '1V1 VS AI • FINAL BALL TIEBREAK'
+          : isLast
+            ? 'ALL 10 CHANNELS CLEARED'
+            : `${this.table.zoneCode} • CLEARED`;
+        this.elClearTitle.textContent = 'YOU WIN';
+        this.elBtnNextStage.textContent = isLast ? 'RESTART TAPE' : 'NEXT CH ▸';
+        this.elBtnReplayStage.textContent = 'REMATCH';
+        this.elClearStats.innerHTML = statsHtml;
+        this.setPhase('stage_clear');
+      } else {
+        this.audio.playScratch();
+        this.effects.triggerGameOverGlitch();
+        this.elGameoverEyebrow.textContent = tiebreakWin
+          ? '1V1 VS AI • FINAL BALL TIEBREAK'
+          : `1V1 VS AI • CH${String(this.stageIndex + 1).padStart(2, '0')}`;
+        this.elGameoverTitle.textContent = 'P2 WINS';
+        this.elGameoverStats.innerHTML = statsHtml;
+        this.setPhase('game_over');
+      }
       this.updateHUD();
       return;
     }
 
+    // Keep shooting on pocketed ball; pass turn between P1 and P2 AI on a miss
+    this.onlineTurn = pocketedCount > 0 ? this.activeShooter : this.activeShooter === 1 ? 2 : 1;
     this.setPhase('aiming');
     this.updateHUD();
   }
@@ -930,16 +1445,23 @@ export class LunarPoolGame {
     this.audio.unlock();
     this.audio.playMenuTransition();
     if (idx === 0) {
+      this.rogue.active = false;
       this.onlineMatchActive = false;
       this.peerDisconnectedInMatch = false;
-      this.elBtnReplayStage.textContent = 'REPLAY';
-      this.score = 0;
-      this.lives = 3;
+      this.elBtnReplayStage.textContent = 'REMATCH';
       this.loadStage(0, false);
     } else if (idx === 1) {
+      if (this.onlineMatchActive) {
+        this.mp.disconnect(true);
+        this.onlineMatchActive = false;
+      }
+      this.peerDisconnectedInMatch = false;
+      this.startRoguelikeRun();
+    } else if (idx === 2) {
+      this.rogue.active = false;
       this.refreshOnlineLobbyUI();
       this.elOverlayOnline.classList.add('visible');
-    } else if (idx === 2) {
+    } else if (idx === 3) {
       this.elOverlayStages.classList.add('visible');
     }
   }
@@ -966,6 +1488,7 @@ export class LunarPoolGame {
       this.audio.unlock();
       this.audio.playMenuTransition();
       this.elOverlayStages.classList.remove('visible');
+      this.updateTouchControlsHUD();
     });
 
     document.getElementById('btn-close-online')!.addEventListener('click', () => {
@@ -1026,6 +1549,25 @@ export class LunarPoolGame {
       this.mp.joinRoom(this.elOnlineCodeInput.value);
     });
 
+    this.elBtnShopReroll.addEventListener('click', () => {
+      this.audio.unlock();
+      if (this.rogue.rerollShop()) {
+        this.audio.playMenuTransition();
+        this.syncRoguelikeScene3D(true);
+        this.renderShopUI();
+      } else {
+        this.audio.playUiClick();
+      }
+    });
+
+    document.getElementById('btn-shop-next')!.addEventListener('click', () => {
+      if (!this.rogue.active || this.phase !== 'roguelike_shop') return;
+      this.audio.unlock();
+      this.audio.playMenuTransition();
+      this.rogue.advanceToNextBlind(TABLES.length);
+      this.loadCurrentRoguelikeBlind();
+    });
+
     // Top-left VCR OSD status badge (toggles PLAY <-> PAUSE when clicked)
     this.elOsdStatus.addEventListener('click', () => {
       this.elOsdStatus.blur();
@@ -1033,6 +1575,70 @@ export class LunarPoolGame {
       this.audio.playMenuTransition();
       this.togglePause();
     });
+
+    // Touch Camera Switcher & Dedicated VCR Cue Power Pull-Back Bar
+    this.elBtnTouchCam.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.enableTouchUi();
+      this.audio.unlock();
+      this.audio.playUiClick();
+      this.cycleCameraMode();
+      this.updateTouchControlsHUD();
+    });
+
+    const updatePowerFromTrackY = (clientY: number) => {
+      const r = this.elTouchPowerTrack.getBoundingClientRect();
+      if (r.height <= 0) return;
+      const topPad = Math.min(r.height * 0.22, 28);
+      const botPad = 10;
+      const avail = Math.max(20, r.height - topPad - botPad);
+      const ratio = (clientY - (r.top + topPad)) / avail;
+      this.power = Math.max(0, Math.min(1, ratio));
+      this.updateHUD();
+    };
+
+    this.elTouchPowerTrack.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.enableTouchUi();
+      this.audio.unlock();
+      if (this.paused || this.isSubModalOpen() || !this.isMyTurn()) return;
+      if (this.phase !== 'aiming' && this.phase !== 'charging') return;
+
+      this.touchPowerPointerId = e.pointerId;
+      try {
+        this.elTouchPowerTrack.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if pointer capture unsupported
+      }
+      this.setPhase('charging');
+      updatePowerFromTrackY(e.clientY);
+    });
+
+    this.elTouchPowerTrack.addEventListener('pointermove', (e) => {
+      if (this.touchPowerPointerId !== e.pointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.phase === 'charging' && this.isMyTurn()) {
+        updatePowerFromTrackY(e.clientY);
+      }
+    });
+
+    const finishTouchPowerPull = (e: PointerEvent, cancelled: boolean) => {
+      if (this.touchPowerPointerId !== e.pointerId) return;
+      this.touchPowerPointerId = null;
+      if (this.phase !== 'charging' || !this.isMyTurn()) return;
+      if (cancelled || this.power < 0.06) {
+        this.power = 0;
+        this.setPhase('aiming');
+        this.updateHUD();
+      } else {
+        this.fireShot();
+      }
+    };
+
+    this.elTouchPowerTrack.addEventListener('pointerup', (e) => finishTouchPowerPull(e, false));
+    this.elTouchPowerTrack.addEventListener('pointercancel', (e) => finishTouchPowerPull(e, true));
 
     document.getElementById('btn-resume')!.addEventListener('click', () => {
       this.audio.unlock();
@@ -1043,7 +1649,11 @@ export class LunarPoolGame {
       this.audio.unlock();
       this.audio.playMenuTransition();
       this.setPaused(false);
-      this.loadStage(this.stageIndex, false);
+      if (this.rogue.active) {
+        this.startRoguelikeRun();
+      } else {
+        this.loadStage(this.stageIndex, false);
+      }
     });
     document.getElementById('btn-pause-stages')!.addEventListener('click', () => {
       this.audio.unlock();
@@ -1058,6 +1668,8 @@ export class LunarPoolGame {
         this.leaveOnlineToMenu();
         return;
       }
+      this.rogue.active = false;
+      this.scene.syncRoguelike3D(false, [], [], [], false);
       this.setPaused(false);
       this.setPhase('menu');
     });
@@ -1088,14 +1700,7 @@ export class LunarPoolGame {
         return;
       }
       const next = this.stageIndex + 1;
-      if (next >= TABLES.length) {
-        this.score = 0;
-        this.lives = 3;
-        this.loadStage(0, false);
-      } else {
-        this.lives = Math.min(3, this.lives + 1);
-        this.loadStage(next, false);
-      }
+      this.loadStage(next >= TABLES.length ? 0 : next, false);
     });
 
     document.getElementById('btn-replay-stage')!.addEventListener('click', () => {
@@ -1128,20 +1733,105 @@ export class LunarPoolGame {
     document.getElementById('btn-retry-stage')!.addEventListener('click', () => {
       this.audio.unlock();
       this.audio.playMenuTransition();
-      this.lives = 3;
-      this.loadStage(this.stageIndex, false);
+      if (this.rogue.active) {
+        this.startRoguelikeRun();
+      } else {
+        this.loadStage(this.stageIndex, false);
+      }
     });
 
     document.getElementById('btn-back-menu')!.addEventListener('click', () => {
       this.audio.unlock();
       this.audio.playMenuTransition();
+      this.rogue.active = false;
+      this.scene.syncRoguelike3D(false, [], [], [], false);
       this.setPhase('menu');
     });
 
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+    const syncPinchGestureAnchor = () => {
+      const pts = Array.from(this.activeTouches.values());
+      if (pts.length < 2) return;
+      this.pinchPrevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      this.pinchPrevMidX = (pts[0].x + pts[1].x) * 0.5;
+      this.pinchPrevMidY = (pts[0].y + pts[1].y) * 0.5;
+    };
+
     canvas.addEventListener('pointerdown', (e) => {
       this.audio.unlock();
+
+      if (e.pointerType === 'touch') {
+        this.enableTouchUi();
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (this.activeTouches.size >= 2) {
+          this.touchMode = 'gesture';
+          this.touchPrimaryId = null;
+          this.touchLastTablePt = null;
+          syncPinchGestureAnchor();
+          return;
+        }
+
+        this.touchPrimaryId = e.pointerId;
+        this.touchDownX = e.clientX;
+        this.touchDownY = e.clientY;
+        this.touchDownTime = performance.now();
+        this.touchMovedPx = 0;
+
+        if (this.paused || this.isSubModalOpen()) {
+          this.touchMode = 'none';
+          return;
+        }
+
+        // Tap-once-to-inspect, tap-again-to-act for 3D Rim Artifacts, Consumables & Shop items on touch
+        if (this.rogue.active && (this.phase === 'aiming' || this.phase === 'roguelike_shop')) {
+          const hit3D = this.scene.pickRoguelikeItemAt(e.clientX, e.clientY);
+          if (hit3D) {
+            const sameAsInspected =
+              this.hoveredRimItem !== null &&
+              this.hoveredRimItem.kind === hit3D.kind &&
+              this.hoveredRimItem.index === hit3D.index;
+            if (sameAsInspected) {
+              if (this.phase === 'roguelike_shop') {
+                if (hit3D.kind === 'shop') this.handleShopBuy(hit3D.index);
+                else if (hit3D.kind === 'artifact') this.handleShopSellArtifact(hit3D.index);
+                else if (hit3D.kind === 'consumable') this.handleShopSellConsumable(hit3D.index);
+              } else if (this.phase === 'aiming' && hit3D.kind === 'consumable') {
+                this.useRoguelikeConsumable(hit3D.index);
+              } else {
+                this.hoveredRimItem = null;
+                this.scene.setHoveredRoguelikeItem(null);
+                this.updateRogueHoverTip();
+              }
+            } else {
+              this.audio.playUiClick();
+              this.hoveredRimItem = hit3D;
+              this.scene.setHoveredRoguelikeItem(hit3D);
+              this.updateRogueHoverTip();
+            }
+            this.touchMode = 'none';
+            return;
+          }
+          if (this.hoveredRimItem && this.phase === 'aiming') {
+            this.hoveredRimItem = null;
+            this.scene.setHoveredRoguelikeItem(null);
+            this.updateRogueHoverTip();
+          }
+        }
+
+        if (this.phase === 'aiming' && this.isMyTurn()) {
+          this.touchMode = 'aim';
+          this.touchLastTablePt = this.scene.screenToTable(e.clientX, e.clientY);
+        } else if (this.phase !== 'menu' && this.phase !== 'roguelike_shop') {
+          this.touchMode = 'orbit';
+        } else {
+          this.touchMode = 'none';
+        }
+        return;
+      }
+
+      this.gamepad.clearModalFocus();
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
 
@@ -1151,6 +1841,21 @@ export class LunarPoolGame {
       }
 
       if (this.paused || this.isSubModalOpen()) return;
+
+      // Direct 3D interaction with Rim Artifacts, Rim Consumables, and 3D Shop Offers!
+      if (this.rogue.active && e.button === 0) {
+        const hit3D = this.scene.pickRoguelikeItemAt(e.clientX, e.clientY);
+        if (this.phase === 'roguelike_shop' && hit3D) {
+          if (hit3D.kind === 'shop') this.handleShopBuy(hit3D.index);
+          else if (hit3D.kind === 'artifact') this.handleShopSellArtifact(hit3D.index);
+          else if (hit3D.kind === 'consumable') this.handleShopSellConsumable(hit3D.index);
+          return;
+        }
+        if (this.phase === 'aiming' && hit3D && hit3D.kind === 'consumable') {
+          this.useRoguelikeConsumable(hit3D.index);
+          return;
+        }
+      }
 
       if (this.phase === 'aiming' && e.button === 0 && this.isMyTurn()) {
         this.pointerDown = true;
@@ -1162,6 +1867,104 @@ export class LunarPoolGame {
     });
 
     window.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') {
+        if (!this.activeTouches.has(e.pointerId)) return;
+        const prev = this.activeTouches.get(e.pointerId)!;
+        const tdx = e.clientX - prev.x;
+        const tdy = e.clientY - prev.y;
+        prev.x = e.clientX;
+        prev.y = e.clientY;
+
+        if (this.paused || this.isSubModalOpen()) return;
+
+        // 2-Finger Pinch-to-Zoom + 2-Finger Camera Orbit
+        if (this.activeTouches.size >= 2) {
+          this.touchMode = 'gesture';
+          const pts = Array.from(this.activeTouches.values());
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const midX = (pts[0].x + pts[1].x) * 0.5;
+          const midY = (pts[0].y + pts[1].y) * 0.5;
+
+          if (this.pinchPrevDist > 1) {
+            const dPinch = dist - this.pinchPrevDist;
+            const dMidX = midX - this.pinchPrevMidX;
+            const dMidY = midY - this.pinchPrevMidY;
+
+            if (this.phase !== 'menu') {
+              if (Math.abs(dPinch) > 0.4) {
+                this.effects.camcorder.addRockerZoom(-dPinch * 2.6);
+                this.scene.addCameraZoom(-dPinch * 1.4);
+              }
+              if (Math.hypot(dMidX, dMidY) > 0.4 && this.scene.camMode !== 'top') {
+                if (this.scene.camMode !== 'orbit') {
+                  this.setCameraMode('orbit');
+                  this.updateTouchControlsHUD();
+                }
+                this.scene.addCameraOrbit(dMidX * 1.15, dMidY * 1.15);
+              }
+            }
+          }
+
+          this.pinchPrevDist = dist;
+          this.pinchPrevMidX = midX;
+          this.pinchPrevMidY = midY;
+          return;
+        }
+
+        if (e.pointerId !== this.touchPrimaryId) return;
+        this.touchMovedPx = Math.max(
+          this.touchMovedPx,
+          Math.hypot(e.clientX - this.touchDownX, e.clientY - this.touchDownY)
+        );
+
+        if (this.touchMode === 'orbit') {
+          if (this.scene.camMode !== 'top') {
+            if (this.scene.camMode !== 'orbit') {
+              this.setCameraMode('orbit');
+              this.updateTouchControlsHUD();
+            }
+            this.scene.addCameraOrbit(tdx * 1.1, tdy * 1.1);
+          }
+          return;
+        }
+
+        if (this.touchMode === 'aim' && this.phase === 'aiming' && this.isMyTurn()) {
+          const cue = this.getCueBall();
+          if (!cue || !cue.active) return;
+
+          if (this.scene.camMode === 'cue') {
+            // In behind-ball Cue view, horizontal finger drag smoothly rotates aim angle
+            const curAng = Math.atan2(this.aimDir.z, this.aimDir.x);
+            const nextAng = curAng + tdx * 0.0042;
+            this.aimDir = { x: Math.cos(nextAng), z: Math.sin(nextAng) };
+          } else {
+            const pt = this.scene.screenToTable(e.clientX, e.clientY);
+            if (pt) {
+              if (
+                this.touchLastTablePt &&
+                Math.hypot(pt.x - cue.x, pt.z - cue.z) > 0.22 &&
+                Math.hypot(this.touchLastTablePt.x - cue.x, this.touchLastTablePt.z - cue.z) > 0.22
+              ) {
+                const aPrev = Math.atan2(
+                  this.touchLastTablePt.z - cue.z,
+                  this.touchLastTablePt.x - cue.x
+                );
+                const aNow = Math.atan2(pt.z - cue.z, pt.x - cue.x);
+                let dAng = aNow - aPrev;
+                while (dAng > Math.PI) dAng -= Math.PI * 2;
+                while (dAng < -Math.PI) dAng += Math.PI * 2;
+                // Adaptive sensitivity: slow drags give ultra-fine cut precision; fast sweeps turn 1:1
+                const sens = Math.abs(dAng) < 0.018 ? 0.68 : 0.96;
+                const curAng = Math.atan2(this.aimDir.z, this.aimDir.x) + dAng * sens;
+                this.aimDir = { x: Math.cos(curAng), z: Math.sin(curAng) };
+              }
+              this.touchLastTablePt = pt;
+            }
+          }
+        }
+        return;
+      }
+
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
@@ -1173,7 +1976,25 @@ export class LunarPoolGame {
         return;
       }
 
-      if (this.paused || this.isSubModalOpen() || !this.isMyTurn()) return;
+      if (this.paused || this.isSubModalOpen()) return;
+
+      if (
+        this.rogue.active &&
+        !this.pointerDown &&
+        (this.phase === 'aiming' || this.phase === 'roguelike_shop')
+      ) {
+        const hit3D = this.scene.pickRoguelikeItemAt(e.clientX, e.clientY);
+        const changed =
+          (hit3D?.kind ?? null) !== (this.hoveredRimItem?.kind ?? null) ||
+          (hit3D?.index ?? -1) !== (this.hoveredRimItem?.index ?? -1);
+        if (changed) {
+          this.hoveredRimItem = hit3D;
+          this.scene.setHoveredRoguelikeItem(hit3D);
+          this.updateRogueHoverTip();
+        }
+      }
+
+      if (!this.isMyTurn()) return;
 
       if (this.phase === 'aiming') {
         const pt = this.scene.screenToTable(e.clientX, e.clientY);
@@ -1198,7 +2019,49 @@ export class LunarPoolGame {
       }
     });
 
+    const handleTouchEnd = (e: PointerEvent, isCancel: boolean) => {
+      if (!this.activeTouches.has(e.pointerId)) return;
+      this.activeTouches.delete(e.pointerId);
+
+      // Quick single-finger tap on table points aim line straight toward tapped ball/pocket
+      if (
+        !isCancel &&
+        e.pointerId === this.touchPrimaryId &&
+        this.touchMode === 'aim' &&
+        this.touchMovedPx < 11 &&
+        performance.now() - this.touchDownTime < 280 &&
+        this.phase === 'aiming' &&
+        this.isMyTurn()
+      ) {
+        const pt = this.scene.screenToTable(e.clientX, e.clientY);
+        const cue = this.getCueBall();
+        if (pt && cue && cue.active) {
+          const vx = pt.x - cue.x;
+          const vz = pt.z - cue.z;
+          const len = Math.hypot(vx, vz);
+          if (len > 0.25) {
+            this.aimDir = { x: vx / len, z: vz / len };
+          }
+        }
+      }
+
+      if (this.activeTouches.size >= 2) {
+        syncPinchGestureAnchor();
+      } else if (this.activeTouches.size === 0) {
+        this.touchPrimaryId = null;
+        this.touchMode = 'none';
+        this.touchLastTablePt = null;
+      } else {
+        this.touchPrimaryId = null;
+        this.touchMode = 'none';
+      }
+    };
+
     window.addEventListener('pointerup', (e) => {
+      if (e.pointerType === 'touch') {
+        handleTouchEnd(e, false);
+        return;
+      }
       if (e.button === 2 || e.button === 1) {
         this.pointerRight = false;
         return;
@@ -1207,6 +2070,12 @@ export class LunarPoolGame {
         this.pointerDown = false;
         this.dragStartTable = null;
         this.fireShot();
+      }
+    });
+
+    window.addEventListener('pointercancel', (e) => {
+      if (e.pointerType === 'touch') {
+        handleTouchEnd(e, true);
       }
     });
 
@@ -1240,6 +2109,26 @@ export class LunarPoolGame {
 
       this.keys.add(code);
 
+      // Android handheld / keyboard D-Pad 2D navigation inside any open modal
+      if (this.gamepad.hasOpenFocusableModal()) {
+        if (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight') {
+          e.preventDefault();
+          const mdx = code === 'ArrowLeft' ? -1 : code === 'ArrowRight' ? 1 : 0;
+          const mdy = code === 'ArrowUp' ? -1 : code === 'ArrowDown' ? 1 : 0;
+          if (this.gamepad.moveModalFocus(mdx, mdy)) {
+            this.audio.unlock();
+            this.audio.playUiClick();
+          }
+          return;
+        }
+        if (code === 'Enter' && !e.repeat) {
+          e.preventDefault();
+          this.audio.unlock();
+          this.gamepad.activateModalFocus();
+          return;
+        }
+      }
+
       if (this.phase === 'menu' && !this.isSubModalOpen()) {
         if (code === 'ArrowUp' || code === 'KeyW') {
           e.preventDefault();
@@ -1258,9 +2147,42 @@ export class LunarPoolGame {
         }
       }
 
+      if (this.rogue.active && this.phase === 'roguelike_shop') {
+        if ((code === 'Enter' || code === 'Space') && !e.repeat) {
+          e.preventDefault();
+          this.audio.unlock();
+          this.audio.playMenuTransition();
+          this.rogue.advanceToNextBlind(TABLES.length);
+          this.loadCurrentRoguelikeBlind();
+          return;
+        }
+        if (code === 'KeyR' && !e.repeat) {
+          e.preventDefault();
+          this.audio.unlock();
+          if (this.rogue.rerollShop()) {
+            this.audio.playMenuTransition();
+            this.syncRoguelikeScene3D(true);
+            this.renderShopUI();
+          }
+          return;
+        }
+      }
+
+      if (this.rogue.active && this.phase === 'aiming' && !this.paused && !e.repeat) {
+        if (code === 'Digit1' && MAX_CONSUMABLES >= 1) {
+          this.useRoguelikeConsumable(0);
+          return;
+        }
+        if (code === 'Digit2' && MAX_CONSUMABLES >= 2) {
+          this.useRoguelikeConsumable(1);
+          return;
+        }
+      }
+
       if (
         code === 'KeyP' &&
         this.phase !== 'menu' &&
+        this.phase !== 'roguelike_shop' &&
         this.phase !== 'stage_clear' &&
         this.phase !== 'game_over' &&
         this.phase !== 'scratch_vhs'
@@ -1288,54 +2210,36 @@ export class LunarPoolGame {
       } else if (
         code === 'KeyR' &&
         this.phase !== 'menu' &&
+        this.phase !== 'roguelike_shop' &&
         !this.paused &&
         !this.onlineMatchActive
       ) {
         this.audio.unlock();
         this.audio.playMenuTransition();
-        this.loadStage(this.stageIndex, false);
-      } else if (code === 'KeyM' && this.phase !== 'menu' && !this.onlineMatchActive) {
+        if (this.rogue.active) {
+          this.startRoguelikeRun();
+        } else {
+          this.loadStage(this.stageIndex, false);
+        }
+      } else if (
+        code === 'KeyM' &&
+        this.phase !== 'menu' &&
+        !this.onlineMatchActive &&
+        !this.rogue.active
+      ) {
         this.audio.unlock();
         this.audio.playMenuTransition();
         if (this.paused) this.setPaused(false);
         this.elOverlayStages.classList.toggle('visible');
+        this.updateTouchControlsHUD();
       } else if (code === 'KeyV') {
         this.audio.unlock();
         const muted = this.audio.toggleMute();
         if (!muted) this.audio.playUiClick();
-      } else if (code === 'Escape') {
+      } else if (code === 'Escape' || code === 'Backspace' || code === 'BrowserBack') {
+        e.preventDefault();
         this.audio.unlock();
-        if (this.elOverlayOnline.classList.contains('visible')) {
-          this.audio.playMenuTransition();
-          if (!this.onlineMatchActive && this.mp.state !== 'idle') {
-            this.mp.disconnect(false);
-          }
-          this.elOverlayOnline.classList.remove('visible');
-        } else if (this.elOverlayStages.classList.contains('visible')) {
-          this.audio.playMenuTransition();
-          this.elOverlayStages.classList.remove('visible');
-        } else if (this.onlineMatchActive && this.peerDisconnectedInMatch) {
-          this.audio.playMenuTransition();
-          this.leaveOnlineToMenu();
-        } else if (this.paused) {
-          this.audio.playMenuTransition();
-          this.setPaused(false);
-        } else if (this.phase === 'charging' && this.isMyTurn()) {
-          this.audio.playUiClick();
-          this.pointerDown = false;
-          this.spaceCharging = false;
-          this.power = 0;
-          this.setPhase('aiming');
-          this.updateHUD();
-        } else if (
-          this.phase !== 'menu' &&
-          this.phase !== 'stage_clear' &&
-          this.phase !== 'game_over' &&
-          this.phase !== 'scratch_vhs'
-        ) {
-          this.audio.playMenuTransition();
-          this.setPaused(true);
-        }
+        this.handleBackOrCancelAction();
       } else if (code === 'Space' && !this.paused && !this.isSubModalOpen()) {
         if (this.phase !== 'menu' && this.phase !== 'stage_clear' && this.phase !== 'game_over') {
           e.preventDefault();
@@ -1384,14 +2288,319 @@ export class LunarPoolGame {
     window.addEventListener('resize', () => this.scene.resize());
   }
 
+  private handleBackOrCancelAction(): void {
+    if (this.elOverlayOnline.classList.contains('visible')) {
+      this.audio.playMenuTransition();
+      if (!this.onlineMatchActive && this.mp.state !== 'idle') {
+        this.mp.disconnect(false);
+      }
+      this.elOverlayOnline.classList.remove('visible');
+    } else if (this.elOverlayStages.classList.contains('visible')) {
+      this.audio.playMenuTransition();
+      this.elOverlayStages.classList.remove('visible');
+      this.updateTouchControlsHUD();
+    } else if (this.onlineMatchActive && this.peerDisconnectedInMatch) {
+      this.audio.playMenuTransition();
+      this.leaveOnlineToMenu();
+    } else if (this.paused) {
+      this.audio.playMenuTransition();
+      this.setPaused(false);
+    } else if (this.phase === 'charging' && this.isMyTurn()) {
+      this.audio.playUiClick();
+      this.pointerDown = false;
+      this.spaceCharging = false;
+      this.gpCharging = false;
+      this.touchPowerPointerId = null;
+      this.power = 0;
+      this.setPhase('aiming');
+      this.updateHUD();
+    } else if (
+      this.phase !== 'menu' &&
+      this.phase !== 'roguelike_shop' &&
+      this.phase !== 'stage_clear' &&
+      this.phase !== 'game_over' &&
+      this.phase !== 'scratch_vhs'
+    ) {
+      this.audio.playMenuTransition();
+      this.setPaused(true);
+    }
+  }
+
+  private cycleRoguelikeRimInspector(): void {
+    if (!this.rogue.active || this.phase !== 'aiming') return;
+    const total = this.rogue.artifacts.length + this.rogue.consumables.length;
+    if (total === 0) return;
+
+    this.gpRimCycleIdx = (this.gpRimCycleIdx + 1) % (total + 1);
+    if (this.gpRimCycleIdx >= total) {
+      this.hoveredRimItem = null;
+      this.scene.setHoveredRoguelikeItem(null);
+      this.updateRogueHoverTip();
+      return;
+    }
+
+    if (this.gpRimCycleIdx < this.rogue.artifacts.length) {
+      const idx = this.gpRimCycleIdx;
+      this.hoveredRimItem = {
+        kind: 'artifact',
+        index: idx,
+        itemId: this.rogue.artifacts[idx],
+      };
+    } else {
+      const idx = this.gpRimCycleIdx - this.rogue.artifacts.length;
+      this.hoveredRimItem = {
+        kind: 'consumable',
+        index: idx,
+        itemId: this.rogue.consumables[idx],
+      };
+    }
+    this.scene.setHoveredRoguelikeItem(this.hoveredRimItem);
+    this.updateRogueHoverTip();
+  }
+
+  /** Processes Retroid Pocket / HTML5 Gamepad controls across all menus, modals, shop, and 3D gameplay. */
+  private stepGamepadInput(dt: number): void {
+    const gp = this.gamepad.poll(dt);
+    if (!gp.connected) return;
+
+    if (gp.anyActivity) {
+      this.audio.unlock();
+    }
+
+    if (gp.l3JustPressed) {
+      const muted = this.audio.toggleMute();
+      if (!muted) this.audio.playUiClick();
+    }
+    if (gp.r3JustPressed && !this.isSubModalOpen()) {
+      this.audio.playUiClick();
+      this.toggleVHS();
+    }
+
+    // 1. Open focusable modals (Online, Channels, Pause, Roguelike Shop, Stage Clear, Game Over)
+    if (this.gamepad.hasOpenFocusableModal()) {
+      if (gp.anyActivity) {
+        this.gamepad.ensureModalFocus();
+      }
+      const mdx = gp.navLeft ? -1 : gp.navRight ? 1 : 0;
+      const mdy = gp.navUp ? -1 : gp.navDown ? 1 : 0;
+      if ((mdx !== 0 || mdy !== 0) && this.gamepad.moveModalFocus(mdx, mdy)) {
+        this.audio.playUiClick();
+      }
+      if (gp.southJustPressed) {
+        this.gamepad.activateModalFocus();
+        return;
+      }
+      if (gp.eastJustPressed) {
+        if (document.activeElement === this.elOnlineCodeInput) {
+          this.elOnlineCodeInput.blur();
+        } else if (this.phase !== 'roguelike_shop' && this.phase !== 'stage_clear' && this.phase !== 'game_over') {
+          this.handleBackOrCancelAction();
+        }
+        return;
+      }
+      if (this.phase === 'roguelike_shop') {
+        if (gp.westJustPressed) {
+          if (this.rogue.rerollShop()) {
+            this.audio.playMenuTransition();
+            this.syncRoguelikeScene3D(true);
+            this.renderShopUI();
+          } else {
+            this.audio.playUiClick();
+          }
+          return;
+        }
+        if (gp.startJustPressed) {
+          this.audio.playMenuTransition();
+          this.rogue.advanceToNextBlind(TABLES.length);
+          this.loadCurrentRoguelikeBlind();
+          return;
+        }
+      } else if (gp.startJustPressed && this.paused) {
+        this.audio.playMenuTransition();
+        this.setPaused(false);
+        return;
+      }
+      return;
+    }
+
+    this.gamepad.clearModalFocus();
+
+    // 2. Main Menu (no submodal open)
+    if (this.phase === 'menu') {
+      if (gp.navUp) {
+        this.setMainMenuSelection(this.mainMenuIdx - 1, true);
+      } else if (gp.navDown) {
+        this.setMainMenuSelection(this.mainMenuIdx + 1, true);
+      }
+      if (gp.southJustPressed || gp.eastJustPressed || gp.startJustPressed) {
+        this.activateMainMenuItem(this.mainMenuIdx);
+      }
+      return;
+    }
+
+    // 3. Live Gameplay Controls
+    if (gp.startJustPressed) {
+      this.audio.playMenuTransition();
+      this.togglePause();
+      return;
+    }
+
+    if (gp.northJustPressed) {
+      this.audio.playUiClick();
+      this.cycleCameraMode();
+      this.updateTouchControlsHUD();
+    }
+
+    if (gp.selectJustPressed) {
+      if (this.rogue.active && this.phase === 'aiming') {
+        this.audio.playUiClick();
+        this.cycleRoguelikeRimInspector();
+      } else if (!this.rogue.active && !this.onlineMatchActive) {
+        this.audio.playMenuTransition();
+        this.elOverlayStages.classList.add('visible');
+        this.gamepad.ensureModalFocus();
+        return;
+      }
+    }
+
+    if (gp.westJustPressed) {
+      if (this.rogue.active && this.phase === 'aiming' && this.rogue.consumables.length > 0) {
+        const slot =
+          this.hoveredRimItem && this.hoveredRimItem.kind === 'consumable'
+            ? this.hoveredRimItem.index
+            : 0;
+        this.useRoguelikeConsumable(slot);
+      } else if (!this.rogue.active && !this.onlineMatchActive) {
+        this.audio.playUiClick();
+        this.rerollRoom();
+      }
+    }
+
+    // Right Analog Stick -> 3D Camera Orbit
+    if (Math.hypot(gp.rx, gp.ry) > 0.02) {
+      if (this.scene.camMode !== 'top' || Math.hypot(gp.rx, gp.ry) > 0.45) {
+        if (this.scene.camMode !== 'orbit') {
+          this.setCameraMode('orbit');
+          this.updateTouchControlsHUD();
+        }
+        this.scene.addCameraOrbit(gp.rx * dt * 210, gp.ry * dt * 165);
+      }
+    }
+
+    // D-Pad Up / Down -> Motorized Handheld Camcorder Zoom
+    if (gp.dpadUp) {
+      this.effects.camcorder.driveRockerKey(1, dt);
+    } else if (gp.dpadDown) {
+      this.effects.camcorder.driveRockerKey(-1, dt);
+    }
+
+    if (!this.isMyTurn()) return;
+
+    // Cancel shot while charging via East button (B)
+    if (gp.eastJustPressed && this.phase === 'charging') {
+      this.handleBackOrCancelAction();
+      return;
+    }
+
+    // Cue Aiming: Left Analog Stick (camera-relative 360° or behind-ball) + D-Pad Left/Right fine rotation
+    if (this.phase === 'aiming' || (this.phase === 'charging' && this.gpCharging)) {
+      const fineMul = gp.l1 ? 0.24 : 1.0;
+
+      // D-Pad Left / Right fine angular micro-adjust
+      let dpadRot = 0;
+      if (gp.dpadLeft) dpadRot -= 1;
+      if (gp.dpadRight) dpadRot += 1;
+      if (dpadRot !== 0) {
+        const curAng = Math.atan2(this.aimDir.z, this.aimDir.x);
+        const nextAng = curAng + dpadRot * 1.15 * fineMul * dt;
+        this.aimDir = { x: Math.cos(nextAng), z: Math.sin(nextAng) };
+      }
+
+      // Left Stick aiming
+      const lMag = Math.hypot(gp.lx, gp.ly);
+      if (lMag > 0.02) {
+        if (this.scene.camMode === 'cue') {
+          const curve = gp.lx * (0.25 + 0.75 * gp.lx * gp.lx);
+          const curAng = Math.atan2(this.aimDir.z, this.aimDir.x);
+          const nextAng = curAng + curve * 1.75 * fineMul * dt;
+          this.aimDir = { x: Math.cos(nextAng), z: Math.sin(nextAng) };
+        } else {
+          // Project camera screen-right and screen-up vectors onto the XZ table plane
+          const cam = this.scene.camera;
+          const e = cam.matrixWorld.elements;
+          // Column 0 of camera matrixWorld is world-space camera Right; Column 1 is world-space camera Up
+          let rightX = e[0];
+          let rightZ = e[2];
+          let upX = e[4];
+          let upZ = e[6];
+          const rLen = Math.hypot(rightX, rightZ) || 1;
+          rightX /= rLen;
+          rightZ /= rLen;
+          const uLen = Math.hypot(upX, upZ) || 1;
+          upX /= uLen;
+          upZ /= uLen;
+
+          // Stick Up is negative ly -> maps to +screenUp on table
+          const worldDirX = rightX * gp.lx - upX * gp.ly;
+          const worldDirZ = rightZ * gp.lx - upZ * gp.ly;
+          if (Math.hypot(worldDirX, worldDirZ) > 0.05) {
+            const targetAng = Math.atan2(worldDirZ, worldDirX);
+            const curAng = Math.atan2(this.aimDir.z, this.aimDir.x);
+            let diff = targetAng - curAng;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            const turnRate = (1.6 + 8.5 * lMag * lMag) * fineMul;
+            const nextAng = curAng + diff * Math.min(1, turnRate * dt);
+            this.aimDir = { x: Math.cos(nextAng), z: Math.sin(nextAng) };
+          }
+        }
+      }
+    }
+
+    // Shot Charging & Firing via South (A) or R2 trigger (hold L2 for slow-motion power control)
+    if (this.phase === 'aiming' && (gp.southJustPressed || gp.r2JustPressed)) {
+      this.gpCharging = true;
+      this.gpChargeDir = 1;
+      this.power = 0.08;
+      this.setPhase('charging');
+      this.updateHUD();
+    } else if (this.phase === 'charging' && this.gpCharging) {
+      const stillHeld = gp.south || gp.r2;
+      if (!stillHeld || gp.southJustReleased || gp.r2JustReleased) {
+        this.gpCharging = false;
+        this.fireShot();
+      } else {
+        const speedMul = gp.l2 ? 0.38 : 1.05;
+        this.power += this.gpChargeDir * dt * speedMul;
+        if (this.power >= 1) {
+          this.power = 1;
+          this.gpChargeDir = -1;
+        } else if (this.power <= 0.08) {
+          this.power = 0.08;
+          this.gpChargeDir = 1;
+        }
+        this.updateHUD();
+      }
+    }
+  }
+
   private updateTapeTimecode(dt: number): void {
     this.tapeSec = Math.max(0, this.tapeSec + dt);
   }
 
   private loop = (now: number): void => {
     this.rafId = requestAnimationFrame(this.loop);
+    // Cap rendering to 60 FPS on 120 Hz ProMotion displays (12.5 ms midpoint avoids 60 Hz jitter drops)
+    // and throttle to ~8 FPS when the tab/window is hidden to preserve battery & thermals.
+    const minFrameMs = document.hidden ? 120 : 12.5;
+    if (this.lastRenderMs > 0 && now - this.lastRenderMs < minFrameMs) {
+      return;
+    }
+    this.lastRenderMs = now;
     const dt = Math.min((now - this.lastTime) / 1000, 0.05);
     this.lastTime = now;
+
+    this.stepGamepadInput(dt);
 
     this.effects.updateCameraDistance(this.scene.getWorldViewSpan(), this.phase === 'menu');
     this.effects.update(dt, now * 0.001);
@@ -1460,6 +2669,33 @@ export class LunarPoolGame {
       this.updateHUD();
     }
 
+    if (this.rogueFormulaTimer > 0) {
+      this.rogueFormulaTimer = Math.max(0, this.rogueFormulaTimer - dt);
+      if (this.rogueFormulaTimer === 0) {
+        this.updateHUD();
+      }
+    }
+
+    // Drive Player 2 AI cue aiming, charging & shot release in singleplayer 1v1 (disabled in Roguelike)
+    if (!this.rogue.active && !this.onlineMatchActive && this.onlineTurn === 2) {
+      if (this.phase === 'aiming' && !this.ai.isActive()) {
+        this.ai.beginTurn(this.balls, this.table, this.friction, this.stageIndex, this.aimDir);
+      }
+      if (this.ai.isActive() && (this.phase === 'aiming' || this.phase === 'charging')) {
+        const aiStep = this.ai.step(dt);
+        this.aimDir = aiStep.aimDir;
+        this.power = aiStep.power;
+        if (aiStep.fire) {
+          this.fireShot();
+        } else {
+          const wantPhase: GamePhase = aiStep.charging ? 'charging' : 'aiming';
+          if (this.phase !== wantPhase) {
+            this.setPhase(wantPhase);
+          }
+        }
+      }
+    }
+
     // Broadcast live cue aim & power pullback at ~28 Hz on our turn; smoothly interpolate opponent's cue on theirs
     if (this.onlineMatchActive && (this.phase === 'aiming' || this.phase === 'charging')) {
       if (this.isMyTurn()) {
@@ -1518,8 +2754,21 @@ export class LunarPoolGame {
         b.active = rew.finished ? true : pose.y > -0.48;
       }
       if (rew.finished) {
-        this.setPhase('aiming');
-        this.updateHUD();
+        if (this.rogue.active) {
+          if (this.rogue.roundScore >= this.rogue.targetScore) {
+            this.audio.playStageClear();
+            this.effects.triggerStageClear();
+            this.openRoguelikeShop();
+          } else if (this.rogue.shotsLeft <= 0) {
+            this.triggerRoguelikeGameOver();
+          } else {
+            this.setPhase('aiming');
+            this.updateHUD();
+          }
+        } else {
+          this.setPhase('aiming');
+          this.updateHUD();
+        }
       }
     }
 
@@ -1545,16 +2794,40 @@ export class LunarPoolGame {
           (ball) => {
             if (ball.isCue) {
               this.shotScratched = true;
+              this.shotPocketedIds.add(ball.id);
               this.scratchDropTimer = 0.22;
               this.audio.playPocket(0, true);
             } else {
               this.shotPocketed.push(ball.num);
               this.shotPocketedIds.add(ball.id);
+              if (this.rogue.active) {
+                this.roguePocketedRecords.push({
+                  num: ball.num,
+                  banked: (ball.railBounces ?? 0) > 0,
+                  carom: Boolean(ball.caromTouched),
+                  bonusChips: ball.bonusChips ?? 0,
+                });
+              }
               const nextCombo = this.combo + this.shotPocketed.length;
               this.effects.camcorder.triggerActionZoom(0.18, 0.85);
               this.audio.playPocket(nextCombo);
             }
-          }
+          },
+          this.rogue.active
+            ? {
+                sealedPocketIds: this.rogue.sealedPocketIds,
+                oneTouchChargesRef: this.activeOneTouchRef ?? undefined,
+                onOneTouchActivated: (ball) => {
+                  this.audio.playUiClick();
+                  events.push({
+                    type: 'ball_hit',
+                    intensity: 0.9,
+                    x: ball.x,
+                    z: ball.z,
+                  });
+                },
+              }
+            : undefined
         );
 
         for (const b of this.balls) {
@@ -1606,17 +2879,43 @@ export class LunarPoolGame {
       }
     }
 
+    if (
+      this.phase === 'striking' ||
+      this.phase === 'simulating' ||
+      this.phase === 'scratch_vhs'
+    ) {
+      this.scene.requestShadowUpdate();
+    }
     this.scene.syncBalls(this.balls, dt);
 
     const cueBall = this.getCueBall();
+    const twinCueBall = this.rogue.active ? this.getSecondaryCueBall() : undefined;
     const showCue =
       this.phase === 'aiming' || this.phase === 'charging' || this.phase === 'striking';
+    const allowAimGuide = !this.rogue.active || this.rogue.isAimGuideAllowed();
     const preview =
-      cueBall && this.isMyTurn() && (this.phase === 'aiming' || this.phase === 'charging')
-        ? computeShotPreview(cueBall, this.aimDir, this.balls, this.table)
+      cueBall &&
+      allowAimGuide &&
+      this.isMyTurn() &&
+      (this.phase === 'aiming' || this.phase === 'charging')
+        ? computeShotPreview(
+            cueBall,
+            this.aimDir,
+            this.balls,
+            this.table,
+            this.rogue.active ? this.rogue.sealedPocketIds : undefined
+          )
         : null;
 
-    this.scene.updateCueAndAim(cueBall, this.aimDir, this.power, preview, showCue, strikeProgress);
+    this.scene.updateCueAndAim(
+      cueBall,
+      this.aimDir,
+      this.power,
+      preview,
+      showCue,
+      strikeProgress,
+      twinCueBall
+    );
     this.scene.updateBallInHandPreview(null, false);
 
     this.scene.update(dt, this.phase === 'menu', cueBall, this.aimDir, camSample);

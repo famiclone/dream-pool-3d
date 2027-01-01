@@ -13,3 +13,10 @@
 - **Atmospheric Post-Processing:** A Three.js `EffectComposer` pipeline combining soft `UnrealBloomPass` with a custom VHS/film shader (fine grain, subtle scanlines, edge chromatic aberration, gentle vignette). Toggleable at runtime from the HUD.
 - **Ambient Profile:** Procedural Web Audio soundbed tailored to each Liminal Zone (fluorescent 60Hz hum, distant water droplets, hollow wind wash, or HVAC drone) paired with a synthesized `ConvolverNode` room impulse response so ball clacks echo naturally inside the space.
 - **Pocket Void:** Deep cylindrical drop cutout through both the felt/tile slab and under-slab chassis. Captured balls swirl gently and fall under gravity into the pit below.
+- **Ante / Blind:** Roguelike run progression structure inspired by *Balatro*. Each Ante consists of 3 Blinds (Small, Big, Boss) with escalating **Target Scores** and a finite budget of **Shots**.
+- **Chips × Mult:** Two-part scoring formula used in Roguelike mode. Pocketed balls contribute base **Chips**, while trick shots (bank, carom, multi-pocket), streaks, and **3D Artifacts** contribute additive `+Mult` and multiplicative `×Mult`.
+- **3D Artifact:** A surreal everyday object (e.g., Scissors, Cigarettes, Twin Cue, Drain Magnet) rendered as a real 3D mesh physically seated on the monolithic basin rim during both the Shop and active play. Players may hold up to 5 passive artifacts and sell them for partial `$`.
+- **Consumable:** A single-use surreal item purchased in the Liminal Shop (e.g., Matches, Melting Candle, Glass Marble, Magnet Coil) that triggers a temporary boost for the current shot or Blind.
+- **Twin Cue:** Rare 3D Artifact that duplicates the white cue ball into a synchronized pair fired simultaneously in the cue stick's aim direction.
+- **One-Touch Drain:** Rare homing mechanic (default 1 charge per shot) where the first object ball struck by a cue ball curves smoothly into the nearest drain pocket.
+- **Boss Blind:** Every 3rd Blind in an Ante, introducing an environmental or rule modifier (`NO AIM GUIDE`, `SLICK FLOOR`, `BLOCKED POCKET`, or `HALF SHOTS`) in exchange for higher `$` payout.

@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <title>DREAM POOL 3D</title>
   </head>
   <body>
@@ -14,6 +17,7 @@
       <div id="vhs-frame" class="vhs-osd-layer">
         <div class="osd-block top-left">
           <button id="osd-status" class="osd-status-badge hidden" title="Pause / Resume (P / Esc)">PLAY</button>
+          <div id="osd-rogue-blind" class="osd-rogue-sub hidden">SMALL BLIND</div>
         </div>
 
         <div id="osd-online-hud" class="osd-block top-right hidden">
@@ -22,7 +26,37 @@
             <span class="osd-score-sep">:</span>
             <span id="osd-p2-score" class="osd-player-tag">00 P2</span>
           </div>
-          <div id="osd-online-sub" class="osd-online-sub">YOU P1 // ROOM -----</div>
+        </div>
+
+        <div id="osd-rogue-hud" class="osd-block top-right hidden">
+          <div id="osd-rogue-score" class="osd-rogue-score">0000 / 0220</div>
+          <div id="osd-rogue-meta" class="osd-rogue-sub">SHOTS 06 • $04</div>
+          <div id="osd-rogue-formula" class="osd-rogue-formula hidden">
+            <span id="osd-rogue-chips" class="chips-col">0</span>
+            <span>X</span>
+            <span id="osd-rogue-mult" class="mult-col">1</span>
+            <span>=</span>
+            <span id="osd-rogue-total" class="gold">0</span>
+          </div>
+          <div id="osd-rogue-tags" class="osd-rogue-tags hidden"></div>
+        </div>
+
+        <div id="osd-waiting" class="osd-block bottom-center hidden">WAITING</div>
+        <div id="osd-rogue-tip" class="osd-block bottom-center rogue-tip-box hidden"></div>
+
+        <!-- Diegetic VCR Touch Camcorder & Cue Pull-Back Controls (auto-shown on touchscreens) -->
+        <div id="touch-controls" class="touch-controls hidden">
+          <button id="btn-touch-cam" class="osd-btn touch-cam-btn" title="Switch Camera View">
+            CAM: ORBIT
+          </button>
+          <div
+            id="touch-power-track"
+            class="touch-power-track"
+            data-power="0.00"
+            title="Pull down to charge, release to strike"
+          >
+            <span class="touch-power-label">PULL</span>
+          </div>
         </div>
 
         <!-- Hidden camcorder zoom refs kept detached from HUD text -->
@@ -38,9 +72,30 @@
           <h1 class="vcr-main-title">DREAM POOL 3D</h1>
           <div class="vcr-menu-list" id="main-menu-list">
             <button id="btn-play" class="vcr-menu-item selected" data-menu-idx="0">PLAY</button>
-            <button id="btn-menu-online" class="vcr-menu-item" data-menu-idx="1">ONLINE</button>
-            <button id="btn-menu-stages" class="vcr-menu-item" data-menu-idx="2">CHANNELS</button>
+            <button id="btn-menu-roguelike" class="vcr-menu-item" data-menu-idx="1">ROGUELIKE</button>
+            <button id="btn-menu-online" class="vcr-menu-item" data-menu-idx="2">ONLINE</button>
+            <button id="btn-menu-stages" class="vcr-menu-item" data-menu-idx="3">CHANNELS</button>
           </div>
+        </div>
+      </div>
+
+      <!-- Roguelike 3D Rim Shop Overlay (Transparent center framing the 3D items on the table) -->
+      <div id="overlay-shop" class="overlay vcr-shop-overlay">
+        <div class="shop-top-bar">
+          <div class="shop-top-info">
+            <span id="shop-title" class="gold">LIMINAL SHOP // ANTE 1</span>
+            <span id="shop-payout" class="osd-rogue-sub">BLIND CLEARED</span>
+          </div>
+          <div class="shop-top-actions">
+            <span id="shop-coins" class="shop-coins-badge gold">$08</span>
+            <button id="btn-shop-reroll" class="secondary-btn">REROLL $3</button>
+            <button id="btn-shop-next" class="primary-btn">NEXT BLIND ▸</button>
+          </div>
+        </div>
+
+        <div class="shop-bottom-dock">
+          <div id="shop-offers-row" class="shop-offers-row"></div>
+          <div id="shop-owned-row" class="shop-owned-row"></div>
         </div>
       </div>
 
@@ -134,8 +189,8 @@
       <!-- Game Over Overlay -->
       <div id="overlay-gameover" class="overlay">
         <div class="result-card danger">
-          <div class="eyebrow">NO SIGNAL // END OF TAPE</div>
-          <h2>STOP ■</h2>
+          <div class="eyebrow" id="gameover-eyebrow">NO SIGNAL // END OF TAPE</div>
+          <h2 id="gameover-title">P2 WINS</h2>
           <div class="result-stats" id="gameover-stats"></div>
           <div class="menu-actions">
             <button id="btn-retry-stage" class="primary-btn">PLAY AGAIN</button>

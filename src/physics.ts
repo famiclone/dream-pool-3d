@@ -8,6 +8,12 @@ const BALL_RESTITUTION = 0.96;
 const STOP_SPEED = 0.085;
 const GRAVITY = 28;
 
+export interface PhysicsStepOptions {
+  sealedPocketIds?: ReadonlySet<string>;
+  oneTouchChargesRef?: { charges: number };
+  onOneTouchActivated?: (ball: BallState, pocket: Vec2) => void;
+}
+
 export function createBallsForTable(table: TableDef): BallState[] {
   const balls: BallState[] = [
     {
@@ -56,6 +62,134 @@ export function createBallsForTable(table: TableDef): BallState[] {
   return balls;
 }
 
+/**
+ * Creates a Roguelike table rack supporting `Twin Cue` (dual synchronized white cue balls)
+ * and `Scissors` (extra duplicated object balls placed safely around the rack).
+ */
+export function createRoguelikeBallsForTable(
+  table: TableDef,
+  extraDuplicateBalls: number,
+  twinCue: boolean
+): BallState[] {
+  const balls = createBallsForTable(table);
+  const occupied: Vec2[] = balls.map((b) => ({ x: b.x, z: b.z }));
+  let nextId = balls.length + 10;
+
+  if (twinCue) {
+    const firstObj = table.balls[0] ?? { x: 0, z: 0 };
+    const ax = firstObj.x - table.cueStart.x;
+    const az = firstObj.z - table.cueStart.z;
+    const al = Math.hypot(ax, az) || 1;
+    // Place second white cue ball side-by-side perpendicular to the break line
+    const perpX = -az / al;
+    const perpZ = ax / al;
+    const preferred = {
+      x: table.cueStart.x + perpX * BALL_RADIUS * 2.4,
+      z: table.cueStart.z + perpZ * BALL_RADIUS * 2.4,
+    };
+    const spot = findSafeBallSpot(table, occupied, preferred);
+    occupied.push(spot);
+    balls.splice(1, 0, {
+      id: 900,
+      num: 0,
+      isCue: true,
+      x: spot.x,
+      y: BALL_RADIUS,
+      z: spot.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      active: true,
+      pocketing: false,
+      pocketId: null,
+      pocketTimer: 0,
+      pocketCenter: null,
+      spinX: 0,
+      spinY: 0,
+      spinZ: 0,
+    });
+  }
+
+  for (let i = 0; i < extraDuplicateBalls; i++) {
+    const template = table.balls[i % Math.max(1, table.balls.length)];
+    const pref = template
+      ? { x: template.x + (i % 2 === 0 ? 0.38 : -0.38), z: template.z + 0.36 }
+      : { x: 0, z: 0 };
+    const spot = findSafeBallSpot(table, occupied, pref);
+    occupied.push(spot);
+    balls.push({
+      id: nextId++,
+      num: template ? template.num : ((i % 9) + 1),
+      isCue: false,
+      x: spot.x,
+      y: BALL_RADIUS,
+      z: spot.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      active: true,
+      pocketing: false,
+      pocketId: null,
+      pocketTimer: 0,
+      pocketCenter: null,
+      spinX: 0,
+      spinY: 0,
+      spinZ: 0,
+    });
+  }
+
+  return balls;
+}
+
+/**
+ * Spawns bonus high-chip gold marbles (`Glass Marble` consumable) into safe open spots.
+ */
+export function spawnBonusGoldMarbles(
+  table: TableDef,
+  balls: BallState[],
+  count: number
+): BallState[] {
+  const occupied: Vec2[] = balls.filter((b) => b.active).map((b) => ({ x: b.x, z: b.z }));
+  let maxId = 1000;
+  for (const b of balls) {
+    if (b.id >= maxId) maxId = b.id + 1;
+  }
+
+  const added: BallState[] = [];
+  const refCenter = table.balls[0] ?? { x: 0, z: 0 };
+  for (let i = 0; i < count; i++) {
+    const ang = (i / Math.max(1, count)) * Math.PI * 2 + 0.4;
+    const spot = findSafeBallSpot(table, occupied, {
+      x: refCenter.x + Math.cos(ang) * 0.65,
+      z: refCenter.z + Math.sin(ang) * 0.65,
+    });
+    occupied.push(spot);
+    const marble: BallState = {
+      id: maxId++,
+      num: 1, // Warm gold-ivory ball #1 palette + +80 bonus Chips
+      isCue: false,
+      x: spot.x,
+      y: BALL_RADIUS,
+      z: spot.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      active: true,
+      pocketing: false,
+      pocketId: null,
+      pocketTimer: 0,
+      pocketCenter: null,
+      spinX: 0,
+      spinY: 0,
+      spinZ: 0,
+      bonusChips: 80,
+    };
+    balls.push(marble);
+    added.push(marble);
+  }
+  return added;
+}
+
 export function stepPhysics(
   balls: BallState[],
   table: TableDef,
@@ -63,7 +197,8 @@ export function stepPhysics(
   dt: number,
   events: PhysicsEvent[],
   onHitBall?: (ballNum: number) => void,
-  onPocketed?: (ball: BallState) => void
+  onPocketed?: (ball: BallState) => void,
+  options?: PhysicsStepOptions
 ): boolean {
   const clampedDt = Math.min(dt, 0.05);
   const subDt = clampedDt / SUBSTEPS;
@@ -135,18 +270,40 @@ export function stepPhysics(
 
       b.spinX = b.vx;
       b.spinZ = b.vz;
+
+      // One-Touch Drain homing steering: smoothly curves magnetized object ball into nearest drain
+      if (b.homingPocket) {
+        const hdx = b.homingPocket.x - b.x;
+        const hdz = b.homingPocket.z - b.z;
+        const hDist = Math.hypot(hdx, hdz);
+        if (hDist > 1e-4) {
+          const ux = hdx / hDist;
+          const uz = hdz / hDist;
+          const curSpd = Math.hypot(b.vx, b.vz);
+          const minCruise = hDist < 0.55 ? 5.6 : 8.4;
+          const targetSpd = Math.max(minCruise, curSpd);
+          const steer = Math.min(1, subDt * 20);
+          b.vx += (ux * targetSpd - b.vx) * steer;
+          b.vz += (uz * targetSpd - b.vz) * steer;
+          b.spinX = b.vx;
+          b.spinZ = b.vz;
+        }
+      }
     }
 
     // 2. Check pocket capture (before walls so pocket lips never push out captured balls)
+    const sealed = options?.sealedPocketIds;
     for (const b of balls) {
       if (!b.active || b.pocketing) continue;
       for (const p of table.pockets) {
+        if (sealed?.has(p.id)) continue;
         const dx = p.x - b.x;
         const dz = p.z - b.z;
         const dist = Math.hypot(dx, dz);
         const captureR = p.radius * 0.9;
         if (dist < captureR) {
           b.pocketing = true;
+          b.homingPocket = null;
           b.pocketId = p.id;
           b.pocketCenter = { x: p.x, z: p.z };
           b.pocketTimer = 0;
@@ -221,8 +378,42 @@ export function stepPhysics(
             });
           }
 
-          if (a.isCue && !b.isCue) onHitBall?.(b.num);
-          else if (b.isCue && !a.isCue) onHitBall?.(a.num);
+          if (!a.isCue && !b.isCue) {
+            a.caromTouched = true;
+            b.caromTouched = true;
+          } else if (a.isCue !== b.isCue) {
+            const obj = a.isCue ? b : a;
+            onHitBall?.(obj.num);
+
+            // Trigger One-Touch Drain magnet charge on the touched object ball!
+            if (
+              !obj.homingPocket &&
+              options?.oneTouchChargesRef &&
+              options.oneTouchChargesRef.charges > 0
+            ) {
+              let nearestP: Vec2 | null = null;
+              let bestPDist = Infinity;
+              for (const p of table.pockets) {
+                if (sealed?.has(p.id)) continue;
+                const pd = Math.hypot(p.x - obj.x, p.z - obj.z);
+                if (pd < bestPDist) {
+                  bestPDist = pd;
+                  nearestP = { x: p.x, z: p.z };
+                }
+              }
+              if (nearestP) {
+                options.oneTouchChargesRef.charges -= 1;
+                obj.homingPocket = nearestP;
+                const tx = nearestP.x - obj.x;
+                const tz = nearestP.z - obj.z;
+                const tl = Math.hypot(tx, tz) || 1;
+                const boostSpd = Math.max(8.6, Math.hypot(obj.vx, obj.vz));
+                obj.vx = (tx / tl) * boostSpd;
+                obj.vz = (tz / tl) * boostSpd;
+                options.onOneTouchActivated?.(obj, nearestP);
+              }
+            }
+          }
         }
       }
     }
@@ -268,6 +459,9 @@ export function stepPhysics(
 
         const vn = b.vx * nx + b.vz * nz;
         if (vn < 0) {
+          if (!b.isCue && Math.abs(vn) > 0.35) {
+            b.railBounces = (b.railBounces ?? 0) + 1;
+          }
           b.vx -= (1 + WALL_RESTITUTION) * vn * nx;
           b.vz -= (1 + WALL_RESTITUTION) * vn * nz;
 
@@ -293,7 +487,7 @@ export function stepPhysics(
       // Safety clamp: keep fast balls inside outer polygon if they somehow squeezed past a corner
       if (!pointInPolygon(b.x, b.z, table.outer)) {
         const nearPocket = table.pockets.some(
-          (p) => Math.hypot(b.x - p.x, b.z - p.z) < p.radius * 1.15
+          (p) => !sealed?.has(p.id) && Math.hypot(b.x - p.x, b.z - p.z) < p.radius * 1.15
         );
         if (!nearPocket) {
           // Pull gently toward nearest valid edge point
@@ -341,7 +535,8 @@ export function computeShotPreview(
   cueBall: BallState,
   dir: Vec2,
   balls: BallState[],
-  table: TableDef
+  table: TableDef,
+  sealedPocketIds?: ReadonlySet<string>
 ): ShotPreview {
   const maxDist = 20;
   let bestT = maxDist;
@@ -397,6 +592,7 @@ export function computeShotPreview(
 
   // 3. Check if aim line enters a floor drain capture zone before hitting a wall/ball
   for (const p of table.pockets) {
+    if (sealedPocketIds?.has(p.id)) continue;
     const fx = p.x - ox;
     const fz = p.z - oz;
     const proj = fx * dx + fz * dz;

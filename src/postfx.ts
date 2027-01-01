@@ -109,138 +109,121 @@ const VhsSampleCompositeShader = {
       return scene;
     }
 
-    // Camcorder zoom-lens radial chromatic dispersion across scene + OSD
-    vec3 sampleRawComposite(vec2 uv) {
-      if (uTape <= 0.001) {
+    /**
+     * Bandwidth-optimized Unified Analog VHS + NTSC Composite (CVBS) sampler (~14 taps instead of 66x2):
+     * Shares a single 7-tap virtual broadcast (920x560) stencil + 3 wide horizontal color-under taps
+     * across Gaussian luma softness, right-ward FM luminance overshoot halo, delayed chroma bleed,
+     * and 4xfsc CVBS dot-crawl / cross-color, then applies soft-blurred radial camcorder lens CA.
+     */
+    vec3 sampleAnalogAndComposite(vec2 uv, float extraChromaShift) {
+      if (uBlur <= 0.001 && uTape <= 0.001 && uComposite <= 0.001 && extraChromaShift <= 0.0002) {
         return sampleScenePlusUi(uv);
       }
-      vec2 fromCenter = uv - 0.5;
-      float r2 = dot(fromCenter, fromCenter);
-      vec2 caShift = fromCenter * (0.0042 + 0.0065 * r2) * uTape;
-      float r = sampleScenePlusUi(uv + caShift).r;
-      float g = sampleScenePlusUi(uv).g;
-      float b = sampleScenePlusUi(uv - caShift * 1.1).b;
-      return vec3(r, g, b);
-    }
 
-    vec3 sampleAnalogVhs(vec2 uv, float extraChromaShift) {
-      if (uBlur <= 0.001 && uTape <= 0.001 && extraChromaShift <= 0.0002) {
-        return sampleRawComposite(uv);
-      }
-
-      // Resolution-independent virtual VHS bandwidth grid (~920x560) so blur stays
-      // right in the sweet spot (softening sharp CG edges without blurring out text) on all screens
       vec2 vpx = vec2(1.0 / 920.0, 1.0 / 560.0);
+      float b = clamp(uBlur, 0.0, 1.35);
+      float bClamped = clamp(uBlur, 0.0, 1.0);
 
-      // 1. Moderate 7-tap Gaussian composite luminance softness
-      float lx1 = 0.95 * vpx.x * uBlur;
-      float lx2 = 2.05 * vpx.x * uBlur;
-      float ly1 = 0.85 * vpx.y * uBlur;
+      // Shared 7-tap broadcast cross stencil reused by both VHS luma blur and NTSC CVBS dot-crawl
+      vec3 s0  = sampleScenePlusUi(uv);
+      vec3 sL1 = sampleScenePlusUi(uv - vec2(vpx.x, 0.0));
+      vec3 sR1 = sampleScenePlusUi(uv + vec2(vpx.x, 0.0));
+      vec3 sL2 = sampleScenePlusUi(uv - vec2(2.0 * vpx.x, 0.0));
+      vec3 sR2 = sampleScenePlusUi(uv + vec2(2.0 * vpx.x, 0.0));
+      vec3 sU1 = sampleScenePlusUi(uv + vec2(0.0, vpx.y));
+      vec3 sD1 = sampleScenePlusUi(uv - vec2(0.0, vpx.y));
 
-      vec3 c0  = sampleRawComposite(uv);
-      vec3 cL1 = sampleRawComposite(uv - vec2(lx1, 0.0));
-      vec3 cR1 = sampleRawComposite(uv + vec2(lx1, 0.0));
-      vec3 cL2 = sampleRawComposite(uv - vec2(lx2, 0.0));
-      vec3 cR2 = sampleRawComposite(uv + vec2(lx2, 0.0));
-      vec3 cU1 = sampleRawComposite(uv + vec2(0.0, ly1));
-      vec3 cD1 = sampleRawComposite(uv - vec2(0.0, ly1));
+      // 1. Distance-adaptive 7-tap Gaussian composite luminance softness
+      float w1 = 0.18 * bClamped;
+      float w2 = 0.09 * bClamped * bClamped;
+      float wy = 0.09 * bClamped;
+      float w0 = 1.0 - 2.0 * (w1 + w2 + wy);
+      vec3 lumaMixRgb = s0 * w0 + (sL1 + sR1) * w1 + (sL2 + sR2) * w2 + (sU1 + sD1) * wy;
+      float finalY = dot(lumaMixRgb, vec3(0.299, 0.587, 0.114));
 
-      float yCenter = rgb2ycbcr(c0).x;
-      float yBlur = rgb2ycbcr(
-        c0 * 0.28 +
-        (cL1 + cR1) * 0.18 +
-        (cL2 + cR2) * 0.09 +
-        (cU1 + cD1) * 0.09
-      ).x;
+      // 2. Shared wide horizontal taps for FM right-ward halo & low-bandwidth color-under chroma bleed
+      float cx = 3.6 * vpx.x * b + extraChromaShift * 0.45;
+      float delay = 1.9 * vpx.x * b;
+      vec3 sL5 = sampleScenePlusUi(uv - vec2(delay + cx, 0.0));
+      vec3 sR5 = sampleScenePlusUi(uv + vec2(max(2.6 * vpx.x, cx * 2.1 - delay), 0.0));
+      vec3 sL8 = sampleScenePlusUi(uv - vec2(delay + cx * 2.1, 0.0));
 
-      // 2. Signature VHS right-ward FM luminance edge ghosting / overshoot halo
       if (uTape > 0.001) {
-        float yLead = rgb2ycbcr(sampleRawComposite(uv - vec2(2.4 * vpx.x, 0.0))).x;
-        float yLag  = rgb2ycbcr(sampleRawComposite(uv - vec2(4.6 * vpx.x, 0.0))).x;
-        float fmGhost = (yLead - yLag) * 0.17 * uTape * clamp(uBlur, 0.25, 1.0);
-        yBlur += fmGhost;
+        float yLead = dot(sL2, vec3(0.299, 0.587, 0.114));
+        float yLag  = dot(sL5, vec3(0.299, 0.587, 0.114));
+        finalY += (yLead - yLag) * 0.16 * uTape * clamp(uBlur, 0.25, 1.0);
       }
 
-      // 3. Low-bandwidth VHS color-under horizontal chroma bleed scaling cleanly with uBlur
-      float cx = 3.6 * vpx.x * uBlur + extraChromaShift * 0.45;
-      float cy = 1.05 * vpx.y * uBlur;
-      float delay = 1.9 * vpx.x * uBlur;
-      vec2 cuv = uv - vec2(delay, 0.0);
-
-      vec2 cc0 = rgb2ycbcr(sampleRawComposite(cuv)).yz;
-      vec2 cc1 = rgb2ycbcr(sampleRawComposite(cuv - vec2(cx, 0.0))).yz;
-      vec2 cc2 = rgb2ycbcr(sampleRawComposite(cuv + vec2(cx, 0.0))).yz;
-      vec2 cc3 = rgb2ycbcr(sampleRawComposite(cuv - vec2(cx * 2.1, 0.0))).yz;
-      vec2 cc4 = rgb2ycbcr(sampleRawComposite(cuv + vec2(cx * 2.1, 0.0))).yz;
-      vec2 ccU = rgb2ycbcr(sampleRawComposite(cuv + vec2(0.0, cy))).yz;
-      vec2 ccD = rgb2ycbcr(sampleRawComposite(cuv - vec2(0.0, cy))).yz;
-
-      vec2 chroma =
-        cc0 * 0.24 +
-        (cc1 + cc2) * 0.19 +
-        (cc3 + cc4) * 0.11 +
-        (ccU + ccD) * 0.08;
-
-      float finalY = mix(yCenter, yBlur, clamp(uBlur, 0.0, 1.0));
+      // Linear RGB pre-combination before YCbCr projection (mathematically equivalent to 7 YCbCr conversions)
+      vec3 cDelay0 = mix(s0, sL2, bClamped);
+      vec3 cDelayR = mix(s0, sR2, bClamped);
+      vec3 chromaMixRgb =
+        cDelay0 * 0.24 +
+        (sL5 + cDelayR) * 0.19 +
+        (sL8 + sR5) * 0.11 +
+        (sU1 + sD1) * 0.08;
+      vec2 chroma = rgb2ycbcr(chromaMixRgb).yz;
       vec3 outRgb = ycbcr2rgb(vec3(finalY, chroma));
 
-      if (extraChromaShift > 0.0003) {
-        float rShift = sampleRawComposite(vec2(uv.x + extraChromaShift, uv.y)).r;
-        float bShift = sampleRawComposite(vec2(uv.x - extraChromaShift * 1.15, uv.y)).b;
-        outRgb = mix(outRgb, vec3(rShift, outRgb.g, bShift), 0.55);
+      // 3. Camcorder zoom-lens radial chromatic dispersion + triggered tracking chroma shift
+      vec2 fromCenter = uv - 0.5;
+      float r2 = dot(fromCenter, fromCenter);
+      vec2 caShift = fromCenter * (0.0042 + 0.0065 * r2) * uTape + vec2(extraChromaShift, 0.0);
+      if (dot(caShift, caShift) > 1e-8) {
+        float softStep = 0.75 * vpx.x * bClamped;
+        float rCa = 0.5 * (
+          sampleScenePlusUi(uv + caShift - vec2(softStep, 0.0)).r +
+          sampleScenePlusUi(uv + caShift + vec2(softStep, 0.0)).r
+        );
+        float bCa = 0.5 * (
+          sampleScenePlusUi(uv - caShift * 1.12 - vec2(softStep, 0.0)).b +
+          sampleScenePlusUi(uv - caShift * 1.12 + vec2(softStep, 0.0)).b
+        );
+        float caMix = extraChromaShift > 0.0003 ? 0.78 : 0.72;
+        outRgb.r = mix(outRgb.r, rCa, caMix);
+        outRgb.b = mix(outRgb.b, bCa, caMix);
+      }
+
+      // 4. Soft NTSC Composite Video (CVBS) dot-crawl & rainbow cross-color fringing (0 extra fetches)
+      if (uComposite > 0.001) {
+        vec3 sM2 = rgb2yiq(sL2);
+        vec3 sM1 = rgb2yiq(sL1);
+        vec3 yiq0 = rgb2yiq(s0);
+        vec3 sP1 = rgb2yiq(sR1);
+        vec3 sP2 = rgb2yiq(sR2);
+        float yUp = dot(sU1, vec3(0.299, 0.587, 0.114));
+
+        float lineParity = mod(floor(vUv.y * 480.0), 2.0);
+        float fieldCrawl = mod(floor(uTime * 20.0), 2.0);
+        float phi0 = vUv.x * 920.0 * 1.5707963 + (lineParity + fieldCrawl) * 3.14159265;
+        float c0 = cos(phi0);
+        float sn0 = sin(phi0);
+
+        float cModM2 = sM2.y * (-c0)  + sM2.z * (-sn0);
+        float cModM1 = sM1.y * ( sn0) + sM1.z * (-c0);
+        float cMod0  = yiq0.y * ( c0) + yiq0.z * ( sn0);
+        float cModP1 = sP1.y * (-sn0) + sP1.z * ( c0);
+        float cModP2 = sP2.y * (-c0)  + sP2.z * (-sn0);
+
+        float dotCrawl = (cModM2 + 2.0 * cModM1 + 2.0 * cMod0 + 2.0 * cModP1 + cModP2) * 0.125;
+
+        float crossI = 0.25 * (
+          sM2.x * (-c0) + 2.0 * sM1.x * ( sn0) + 2.0 * yiq0.x * c0 + 2.0 * sP1.x * (-sn0) + sP2.x * (-c0)
+        );
+        float crossQ = 0.25 * (
+          sM2.x * (-sn0) + 2.0 * sM1.x * (-c0) + 2.0 * yiq0.x * sn0 + 2.0 * sP1.x * c0 + sP2.x * (-sn0)
+        );
+
+        float combWeight = clamp(abs(yiq0.x - yUp) * 3.5 + 0.35, 0.35, 1.0);
+
+        vec3 baseYiq = rgb2yiq(outRgb);
+        baseYiq.x += dotCrawl * 0.42 * uComposite;
+        baseYiq.y += crossI * 0.58 * combWeight * uComposite;
+        baseYiq.z += crossQ * 0.58 * combWeight * uComposite;
+        outRgb = yiq2rgb(baseYiq);
       }
 
       return outRgb;
-    }
-
-    /**
-     * Soft NTSC Composite Video (CVBS) dot-crawl & rainbow cross-color fringing
-     * without re-sharpening edges (so edges retain their natural VHS analog softness).
-     */
-    vec3 applyCompositeCvbs(vec2 uv, vec3 vhsRgb) {
-      if (uComposite <= 0.001) {
-        return vhsRgb;
-      }
-
-      float stepX = 1.0 / 920.0;
-      float stepY = 1.0 / 560.0;
-
-      vec3 sM2 = rgb2yiq(sampleRawComposite(uv - vec2(2.0 * stepX, 0.0)));
-      vec3 sM1 = rgb2yiq(sampleRawComposite(uv - vec2(stepX, 0.0)));
-      vec3 s0  = rgb2yiq(sampleRawComposite(uv));
-      vec3 sP1 = rgb2yiq(sampleRawComposite(uv + vec2(stepX, 0.0)));
-      vec3 sP2 = rgb2yiq(sampleRawComposite(uv + vec2(2.0 * stepX, 0.0)));
-      float yUp = rgb2yiq(sampleRawComposite(uv + vec2(0.0, stepY))).x;
-
-      float lineParity = mod(floor(vUv.y * 480.0), 2.0);
-      float fieldCrawl = mod(floor(uTime * 20.0), 2.0);
-      float phi0 = vUv.x * 920.0 * 1.5707963 + (lineParity + fieldCrawl) * 3.14159265;
-      float c0 = cos(phi0);
-      float sn0 = sin(phi0);
-
-      float cModM2 = sM2.y * (-c0)  + sM2.z * (-sn0);
-      float cModM1 = sM1.y * ( sn0) + sM1.z * (-c0);
-      float cMod0  = s0.y  * ( c0)  + s0.z  * ( sn0);
-      float cModP1 = sP1.y * (-sn0) + sP1.z * ( c0);
-      float cModP2 = sP2.y * (-c0)  + sP2.z * (-sn0);
-
-      float dotCrawl = (cModM2 + 2.0 * cModM1 + 2.0 * cMod0 + 2.0 * cModP1 + cModP2) * 0.125;
-
-      float crossI = 0.25 * (
-        sM2.x * (-c0) + 2.0 * sM1.x * ( sn0) + 2.0 * s0.x * c0 + 2.0 * sP1.x * (-sn0) + sP2.x * (-c0)
-      );
-      float crossQ = 0.25 * (
-        sM2.x * (-sn0) + 2.0 * sM1.x * (-c0) + 2.0 * s0.x * sn0 + 2.0 * sP1.x * c0 + sP2.x * (-sn0)
-      );
-
-      float combWeight = clamp(abs(s0.x - yUp) * 3.5 + 0.35, 0.35, 1.0);
-
-      vec3 baseYiq = rgb2yiq(vhsRgb);
-      baseYiq.x += dotCrawl * 0.42 * uComposite;
-      baseYiq.y += crossI * 0.58 * combWeight * uComposite;
-      baseYiq.z += crossQ * 0.58 * combWeight * uComposite;
-
-      return yiq2rgb(baseYiq);
     }
 
     /**
@@ -333,8 +316,7 @@ const VhsSampleCompositeShader = {
       }
 
       float chromaShift = (0.0025 + 0.013 * rowEnergy) * uDistort * uMix;
-      vec3 baseCol = sampleAnalogVhs(sceneUv, chromaShift);
-      baseCol = applyCompositeCvbs(sceneUv, baseCol);
+      vec3 baseCol = sampleAnalogAndComposite(sceneUv, chromaShift);
       baseCol = applyVhsTapeGrade(vUv, baseCol);
 
       // Screen-blend the black-keyed VHS static sample over the analog-blurred scene + fonts
@@ -408,14 +390,14 @@ export class PostFXPipeline {
     this.renderSize.set(initWidth, initHeight);
     const msaaTarget = new THREE.WebGLRenderTarget(initWidth, initHeight, {
       type: THREE.HalfFloatType,
-      samples: 4,
+      samples: 2,
     });
     this.composer = new EffectComposer(renderer, msaaTarget);
     this.composer.setSize(initWidth, initHeight);
     this.composer.addPass(new RenderPass(scene, camera));
 
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(initWidth, initHeight),
+      new THREE.Vector2(Math.max(1, initWidth >> 1), Math.max(1, initHeight >> 1)),
       0.26,
       0.66,
       0.82
@@ -520,7 +502,7 @@ export class PostFXPipeline {
   public resize(width: number, height: number): void {
     this.renderSize.set(width, height);
     this.composer.setSize(width, height);
-    this.bloomPass.setSize(width, height);
+    this.bloomPass.setSize(Math.max(1, width >> 1), Math.max(1, height >> 1));
     this.vhsSamplePass.uniforms.uResolution.value.set(width, height);
   }
 }

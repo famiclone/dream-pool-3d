@@ -22,6 +22,7 @@ const SFX_FILES = {
 const MUSIC_PLAYLIST = [
   sfxUrl('liminal-jazz-loop.mp3'),
   sfxUrl('liminal-apollo-jazz.mp3'),
+  sfxUrl('liminal-dark-tension.mp3'),
 ] as const;
 
 const MUSIC_TAPE_RATE = 0.968;

@@ -1,8 +1,14 @@
 import * as THREE from 'three';
+import {
+  computeTableRimItemSlots,
+  createRoguelikeItem3D,
+  type RimPickMeta,
+} from './artifacts3d';
 import type { HandheldCameraSample } from './effects/handheld-camcorder';
 import { BALL_RADIUS, offsetPolygon } from './levels';
 import { buildPoolroomsNatatorium } from './poolrooms_gen';
 import { PostFXPipeline } from './postfx';
+import type { ArtifactId, ConsumableId, ShopOffer } from './roguelike';
 import {
   formatSeedCode,
   generateLiminalEnvironment,
@@ -58,6 +64,15 @@ interface OccludableItem {
   maxZ: number;
   opacity: number;
   mats: OccludableMatEntry[];
+}
+
+interface Live3DItemEntry {
+  meta: RimPickMeta;
+  root: THREE.Group;
+  modelGroup: THREE.Group;
+  ringMat: THREE.MeshBasicMaterial;
+  baseY: number;
+  pulse: number;
 }
 
 const FLOOR_Y = -2.4;
@@ -125,9 +140,15 @@ export class PoolScene {
   private envGroup = new THREE.Group();
   private ceilingGroup = new THREE.Group();
   private tableGroup = new THREE.Group();
+  private sealedDrainGroup = new THREE.Group();
+  private roguelikeGroup = new THREE.Group();
   private ballGroup = new THREE.Group();
   private fxGroup = new THREE.Group();
   private aimGroup = new THREE.Group();
+
+  private live3DItems: Live3DItemEntry[] = [];
+  private hoveredRimPick: RimPickMeta | null = null;
+  private inRoguelikeShop = false;
 
   private ballMeshes = new Map<number, THREE.Mesh>();
   private ballShadows = new Map<number, THREE.Mesh>();
@@ -163,6 +184,7 @@ export class PoolScene {
 
   // Aim guides
   private aimLine: THREE.Line;
+  private twinAimLine: THREE.Line;
   private ghostBall: THREE.Mesh;
   private ghostRing: THREE.Mesh;
   private targetLine: THREE.Line;
@@ -186,10 +208,18 @@ export class PoolScene {
   private orbitYaw = 0.42;
   private orbitPitch = 0.82;
   private orbitDist = 15.2;
+  private baseOrbitDist = 15.2;
+  private tableSpanX = 12.0;
+  private tableSpanZ = 7.2;
+  private userOrbitedStage = false;
+  private lastWasPortrait = false;
   private baseCamPos = new THREE.Vector3(5, 11.5, 11.5);
   private targetCamPos = new THREE.Vector3(5, 11, 11);
   private targetLookAt = new THREE.Vector3(0, -0.15, 0);
   private currentLookAt = new THREE.Vector3(0, -0.15, 0);
+  private topUpBlend = 0;
+  private currentCamUp = new THREE.Vector3(0, 1, 0);
+  private targetCamUp = new THREE.Vector3(0, 1, 0);
   private shakeIntensity = 0;
   private elapsed = 0;
   private vhsLowRes = true;
@@ -209,18 +239,25 @@ export class PoolScene {
 
   private tmpAxis = new THREE.Vector3();
   private tmpQuat = new THREE.Quaternion();
+  private lastShadowCueVis = false;
+  private lastShadowCueX = NaN;
+  private lastShadowCueZ = NaN;
+  private lastShadowCueAngle = NaN;
+  private lastShadowCuePull = NaN;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
-      powerPreference: 'high-performance',
+      powerPreference: 'default',
     });
     const initRes = this.computeInternalResolution(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(initRes.rw, initRes.rh, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
 
@@ -242,16 +279,17 @@ export class PoolScene {
     this.keyLight = new THREE.DirectionalLight('#fffdf5', 1.55);
     this.keyLight.position.set(8, 17, 10);
     this.keyLight.castShadow = true;
-    this.keyLight.shadow.mapSize.set(1024, 1024);
-    this.keyLight.shadow.camera.near = 3;
-    this.keyLight.shadow.camera.far = 46;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.camera.near = 2.5;
+    this.keyLight.shadow.camera.far = 48;
     const d = 13;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
-    this.keyLight.shadow.bias = -0.0005;
-    this.keyLight.shadow.radius = 3.5;
+    this.keyLight.shadow.bias = -0.00035;
+    this.keyLight.shadow.normalBias = 0.018;
+    this.keyLight.shadow.radius = 2.6;
     this.scene.add(this.keyLight);
 
     this.fillLight = new THREE.DirectionalLight('#b9d6d8', 0.38);
@@ -265,6 +303,8 @@ export class PoolScene {
     this.scene.add(this.envGroup);
     this.scene.add(this.ceilingGroup);
     this.scene.add(this.tableGroup);
+    this.scene.add(this.sealedDrainGroup);
+    this.scene.add(this.roguelikeGroup);
     this.scene.add(this.ballGroup);
     this.scene.add(this.fxGroup);
     this.scene.add(this.aimGroup);
@@ -299,6 +339,19 @@ export class PoolScene {
       })
     );
     this.aimGroup.add(this.aimLine);
+
+    this.twinAimLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]),
+      new THREE.LineDashedMaterial({
+        color: '#2c3d40',
+        dashSize: 0.18,
+        gapSize: 0.16,
+        transparent: true,
+        opacity: 0.65,
+      })
+    );
+    this.twinAimLine.visible = false;
+    this.scene.add(this.twinAimLine);
 
     this.targetLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]),
@@ -364,14 +417,29 @@ export class PoolScene {
   }
 
   private computeInternalResolution(viewW: number, viewH: number): { rw: number; rh: number } {
+    const shortCss = Math.min(viewW, viewH);
+    // Keep DPR=1 on desktop for cool MacBook thermals; boost up to 1.7x on compact mobile/portrait screens
+    const dpr = shortCss < 640 ? Math.min(window.devicePixelRatio || 1, 1.7) : 1;
+    const effW = Math.max(1, Math.round(viewW * dpr));
+    const effH = Math.max(1, Math.round(viewH * dpr));
     if (!this.vhsLowRes) {
-      return { rw: Math.max(1, viewW), rh: Math.max(1, viewH) };
+      return { rw: effW, rh: effH };
     }
-    const scale = 0.88;
-    const aspect = Math.max(0.5, viewW / Math.max(1, viewH));
-    const rh = Math.min(viewH, Math.max(680, Math.round(viewH * scale)));
-    const rw = Math.max(320, Math.round(rh * aspect));
-    return { rw, rh };
+    const scale = dpr > 1.05 ? 0.82 : 0.88;
+    let rw = Math.round(effW * scale);
+    let rh = Math.round(effH * scale);
+    const maxLongEdge = shortCss < 640 ? 1160 : 1440;
+    const longEdge = Math.max(rw, rh);
+    if (longEdge > maxLongEdge) {
+      const k = maxLongEdge / longEdge;
+      rw = Math.round(rw * k);
+      rh = Math.round(rh * k);
+    }
+    return { rw: Math.max(260, rw), rh: Math.max(260, rh) };
+  }
+
+  private isPortraitViewport(): boolean {
+    return this.camera.aspect < 0.92;
   }
 
   /** World-space vertical span (in meters) visible at the focal plane — drives distance-adaptive VHS blur. */
@@ -395,6 +463,10 @@ export class PoolScene {
     return formatSeedCode(this.currentSeed);
   }
 
+  public requestShadowUpdate(): void {
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
   public loadTable(table: TableDef, balls: BallState[], seed = randomSeed()): void {
     this.currentTable = table;
     this.currentBallsRef = balls;
@@ -402,6 +474,7 @@ export class PoolScene {
     const theme = table.theme;
 
     this.disposeGroup(this.tableGroup);
+    this.disposeGroup(this.sealedDrainGroup);
     this.disposeGroup(this.ballGroup);
     this.ballMeshes.clear();
     this.ballShadows.clear();
@@ -447,23 +520,59 @@ export class PoolScene {
     this.buildFlushDrains(table);
 
     // 4. Spawn billiard balls
+    this.spawnBallMeshes(balls);
+
+    const lightFloor =
+      theme.biome === 'poolrooms' ||
+      theme.biome === 'corridor' ||
+      theme.biome === 'dreamcore';
+    const guideMain = lightFloor ? '#294245' : '#f5f0e6';
+    const guideTarget = lightFloor ? '#9e5e24' : '#e8cb8e';
+    (this.aimLine.material as THREE.LineDashedMaterial).color.set(guideMain);
+    (this.twinAimLine.material as THREE.LineDashedMaterial).color.set(guideMain);
+    (this.bounceLine.material as THREE.LineDashedMaterial).color.set(guideMain);
+    (this.targetLine.material as THREE.LineBasicMaterial).color.set(guideTarget);
+    (this.ghostRing.material as THREE.MeshBasicMaterial).color.set(guideMain);
+    (this.ghostBall.material as THREE.MeshBasicMaterial).color.set(
+      lightFloor ? '#41696e' : '#f5f0e6'
+    );
+
+    const spanX = table.bounds.maxX - table.bounds.minX + RIM_WIDTH * 2;
+    const spanZ = table.bounds.maxZ - table.bounds.minZ + RIM_WIDTH * 2;
+    this.tableSpanX = spanX;
+    this.tableSpanZ = spanZ;
+    this.baseOrbitDist = Math.max(12.2, Math.max(spanX * 0.9, spanZ * 1.42) + 3.4);
+    this.orbitDist = this.baseOrbitDist;
+    this.userOrbitedStage = false;
+    const portrait = this.isPortraitViewport();
+    this.lastWasPortrait = portrait;
+    this.orbitYaw = portrait ? -1.42 : 0.42;
+    this.orbitPitch = portrait ? 0.86 : 0.82;
+
+    this.rebuildMenuCloseups(table, balls);
+    this.requestShadowUpdate();
+  }
+
+  public spawnBallMeshes(balls: BallState[]): void {
     for (const b of balls) {
+      if (this.ballMeshes.has(b.id)) continue;
       let tex = this.ballTexCache.get(b.num);
       if (!tex) {
         tex = createBallTexture(b.num);
         this.ballTexCache.set(b.num, tex);
       }
+      const isGoldBonus = Boolean(b.bonusChips && b.bonusChips > 0);
       const mat = new THREE.MeshPhysicalMaterial({
-        map: tex,
-        roughness: 0.13,
-        metalness: 0.03,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.08,
+        map: isGoldBonus ? null : tex,
+        color: isGoldBonus ? '#ffd95e' : '#ffffff',
+        roughness: isGoldBonus ? 0.11 : 0.13,
+        metalness: isGoldBonus ? 0.65 : 0.03,
+        clearcoat: 0.95,
+        clearcoatRoughness: 0.06,
         reflectivity: 0.95,
       });
       const mesh = new THREE.Mesh(this.ballGeo, mat);
       mesh.position.set(b.x, b.y, b.z);
-      // Tilt numbered porcelain balls slightly so number badges look natural in extreme macro shots
       if (!b.isCue) {
         mesh.rotation.set(0.35 + (b.num % 3) * 0.22, b.num * 1.15, -0.25);
       }
@@ -485,26 +594,211 @@ export class PoolScene {
       this.ballGroup.add(sMesh);
       this.ballShadows.set(b.id, sMesh);
     }
+    this.requestShadowUpdate();
+  }
 
-    const lightFloor =
-      theme.biome === 'poolrooms' ||
-      theme.biome === 'corridor' ||
-      theme.biome === 'dreamcore';
-    const guideMain = lightFloor ? '#294245' : '#f5f0e6';
-    const guideTarget = lightFloor ? '#9e5e24' : '#e8cb8e';
-    (this.aimLine.material as THREE.LineDashedMaterial).color.set(guideMain);
-    (this.bounceLine.material as THREE.LineDashedMaterial).color.set(guideMain);
-    (this.targetLine.material as THREE.LineBasicMaterial).color.set(guideTarget);
-    (this.ghostRing.material as THREE.MeshBasicMaterial).color.set(guideMain);
-    (this.ghostBall.material as THREE.MeshBasicMaterial).color.set(
-      lightFloor ? '#41696e' : '#f5f0e6'
-    );
+  public replaceBalls(balls: BallState[]): void {
+    this.disposeGroup(this.ballGroup);
+    this.ballMeshes.clear();
+    this.ballShadows.clear();
+    this.currentBallsRef = balls;
+    this.spawnBallMeshes(balls);
+    this.requestShadowUpdate();
+  }
 
-    const spanX = table.bounds.maxX - table.bounds.minX + RIM_WIDTH * 2;
-    const spanZ = table.bounds.maxZ - table.bounds.minZ + RIM_WIDTH * 2;
-    this.orbitDist = Math.max(12.2, Math.max(spanX * 0.9, spanZ * 1.42) + 3.4);
+  /** Places heavy bolted circular steel cover plates over sealed pockets (`Sealed Drain` Boss Blind). */
+  public setSealedPockets(table: TableDef, sealedIds: ReadonlySet<string>): void {
+    this.disposeGroup(this.sealedDrainGroup);
+    this.requestShadowUpdate();
+    if (sealedIds.size === 0) return;
 
-    this.rebuildMenuCloseups(table, balls);
+    const plateMat = new THREE.MeshStandardMaterial({
+      color: '#5a3b36',
+      roughness: 0.42,
+      metalness: 0.72,
+    });
+    const boltMat = new THREE.MeshStandardMaterial({
+      color: '#d9b45b',
+      roughness: 0.28,
+      metalness: 0.85,
+    });
+
+    for (const p of table.pockets) {
+      if (!sealedIds.has(p.id)) continue;
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(p.radius * 1.04, p.radius * 1.06, 0.036, 24),
+        plateMat
+      );
+      cap.position.set(p.x, 0.018, p.z);
+      cap.receiveShadow = true;
+      this.sealedDrainGroup.add(cap);
+
+      const cross1 = new THREE.Mesh(new THREE.BoxGeometry(p.radius * 1.5, 0.014, 0.06), boltMat);
+      cross1.position.set(p.x, 0.04, p.z);
+      cross1.rotation.y = Math.PI / 4;
+      this.sealedDrainGroup.add(cross1);
+
+      const cross2 = new THREE.Mesh(new THREE.BoxGeometry(p.radius * 1.5, 0.014, 0.06), boltMat);
+      cross2.position.set(p.x, 0.04, p.z);
+      cross2.rotation.y = -Math.PI / 4;
+      this.sealedDrainGroup.add(cross2);
+    }
+  }
+
+  /**
+   * Rebuilds diegetic 3D Artifacts & Consumables physically seated along the North basin rim,
+   * plus the 3 foreground 3D Shop Offer items on a dark-slate display tray when `inShop` is active.
+   */
+  public syncRoguelike3D(
+    enabled: boolean,
+    artifacts: readonly ArtifactId[],
+    consumables: readonly ConsumableId[],
+    shopOffers: readonly ShopOffer[],
+    inShop: boolean
+  ): void {
+    this.disposeGroup(this.roguelikeGroup);
+    this.live3DItems = [];
+    this.inRoguelikeShop = enabled && inShop;
+    this.ballGroup.visible = !(enabled && inShop);
+    this.requestShadowUpdate();
+
+    if (!enabled || !this.currentTable) return;
+
+    const slots = computeTableRimItemSlots(this.currentTable, RIM_WIDTH);
+    const padMat = new THREE.MeshStandardMaterial({
+      color: '#182428',
+      roughness: 0.55,
+      metalness: 0.25,
+    });
+
+    // Subtle dark slot coaster pads on the North rim so empty vs occupied capacity (5 + 2) is tangible in 3D
+    slots.artifactSlots.forEach((pt) => {
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.012, 20), padMat);
+      pad.position.set(pt.x, RIM_HEIGHT + 0.006, pt.z);
+      pad.receiveShadow = true;
+      this.roguelikeGroup.add(pad);
+    });
+    slots.consumableSlots.forEach((pt) => {
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.22, 0.012, 18), padMat);
+      pad.position.set(pt.x, RIM_HEIGHT + 0.006, pt.z);
+      pad.receiveShadow = true;
+      this.roguelikeGroup.add(pad);
+    });
+
+    // 1. Owned Passive 3D Artifacts on the North rim
+    artifacts.forEach((artId, idx) => {
+      const pt = slots.artifactSlots[idx];
+      if (!pt) return;
+      const meta: RimPickMeta = { kind: 'artifact', index: idx, itemId: artId };
+      const built = createRoguelikeItem3D(artId, meta, 1.05);
+      built.root.position.set(pt.x, RIM_HEIGHT + 0.012, pt.z);
+      this.roguelikeGroup.add(built.root);
+      this.live3DItems.push({
+        meta,
+        root: built.root,
+        modelGroup: built.modelGroup,
+        ringMat: built.ringMat,
+        baseY: RIM_HEIGHT + 0.012,
+        pulse: 0,
+      });
+    });
+
+    // 2. Owned Single-Use 3D Consumables on the right North rim
+    consumables.forEach((conId, idx) => {
+      const pt = slots.consumableSlots[idx];
+      if (!pt) return;
+      const meta: RimPickMeta = { kind: 'consumable', index: idx, itemId: conId };
+      const built = createRoguelikeItem3D(conId, meta, 1.0);
+      built.root.position.set(pt.x, RIM_HEIGHT + 0.012, pt.z);
+      this.roguelikeGroup.add(built.root);
+      this.live3DItems.push({
+        meta,
+        root: built.root,
+        modelGroup: built.modelGroup,
+        ringMat: built.ringMat,
+        baseY: RIM_HEIGHT + 0.012,
+        pulse: 0,
+      });
+    });
+
+    // 3. Foreground 3D Shop Display Tray + 3 Offered 3D Items when in post-Blind Shop
+    if (inShop) {
+      const trayY = RIM_HEIGHT + 0.03;
+      const trayZ = 0.55;
+      const trayBoard = new THREE.Mesh(
+        new THREE.BoxGeometry(4.6, 0.055, 1.35),
+        new THREE.MeshStandardMaterial({
+          color: '#111d24',
+          roughness: 0.48,
+          metalness: 0.22,
+        })
+      );
+      trayBoard.position.set(0, trayY, trayZ);
+      trayBoard.castShadow = true;
+      trayBoard.receiveShadow = true;
+      this.roguelikeGroup.add(trayBoard);
+
+      const trim = new THREE.Mesh(
+        new THREE.BoxGeometry(4.66, 0.035, 1.41),
+        new THREE.MeshStandardMaterial({
+          color: '#b89449',
+          roughness: 0.3,
+          metalness: 0.78,
+        })
+      );
+      trim.position.set(0, trayY - 0.012, trayZ);
+      this.roguelikeGroup.add(trim);
+
+      const xs = [-1.48, 0, 1.48];
+      shopOffers.forEach((offer, idx) => {
+        if (offer.sold || idx >= 3) return;
+        const meta: RimPickMeta = { kind: 'shop', index: idx, itemId: offer.item.id };
+        const built = createRoguelikeItem3D(offer.item.id, meta, 1.42);
+        const itemY = trayY + 0.03;
+        built.root.position.set(xs[idx], itemY, trayZ);
+        this.roguelikeGroup.add(built.root);
+        this.live3DItems.push({
+          meta,
+          root: built.root,
+          modelGroup: built.modelGroup,
+          ringMat: built.ringMat,
+          baseY: itemY,
+          pulse: 0.35,
+        });
+      });
+    }
+  }
+
+  public pulseRoguelikeArtifact(slotIdx: number): void {
+    for (const entry of this.live3DItems) {
+      if (entry.meta.kind === 'artifact' && entry.meta.index === slotIdx) {
+        entry.pulse = 1.0;
+      }
+    }
+  }
+
+  public setHoveredRoguelikeItem(pick: RimPickMeta | null): void {
+    this.hoveredRimPick = pick;
+  }
+
+  /** Raycasts against all 3D Rim Artifacts, Consumables, and 3D Shop Offers. */
+  public pickRoguelikeItemAt(clientX: number, clientY: number): RimPickMeta | null {
+    if (this.live3DItems.length === 0) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.roguelikeGroup.children, true);
+    for (const h of hits) {
+      let cur: THREE.Object3D | null = h.object;
+      while (cur) {
+        if (cur.userData?.rimPick) {
+          return cur.userData.rimPick as RimPickMeta;
+        }
+        cur = cur.parent;
+      }
+    }
+    return null;
   }
 
   /** Re-generates only the procedural surrounding rooms/walls/doors/stairs without resetting balls or score. */
@@ -551,17 +845,31 @@ export class PoolScene {
       this.keyLight.color.set(L.keyColor);
       this.keyLight.intensity = L.keyIntensity;
       this.keyLight.position.set(L.keyPos[0], L.keyPos[1], L.keyPos[2]);
+      const sd = L.shadowExtent;
+      this.keyLight.shadow.camera.left = -sd;
+      this.keyLight.shadow.camera.right = sd;
+      this.keyLight.shadow.camera.top = sd;
+      this.keyLight.shadow.camera.bottom = -sd;
+      this.keyLight.shadow.camera.far = 72;
+      this.keyLight.shadow.camera.updateProjectionMatrix();
 
       this.collectCeilingMaterials();
       this.updateCeilingCutaway(1.0, true);
       if (this.currentBallsRef.length > 0) {
         this.rebuildMenuCloseups(table, this.currentBallsRef);
       }
+      this.requestShadowUpdate();
       return res.seedCode;
     }
 
-    // Reset key light position for non-Poolrooms biomes
+    // Reset key light position & tight shadow frustum for non-Poolrooms biomes
     this.keyLight.position.set(8, 17, 10);
+    this.keyLight.shadow.camera.left = -13;
+    this.keyLight.shadow.camera.right = 13;
+    this.keyLight.shadow.camera.top = 13;
+    this.keyLight.shadow.camera.bottom = -13;
+    this.keyLight.shadow.camera.far = 48;
+    this.keyLight.shadow.camera.updateProjectionMatrix();
     const plan = generateLiminalEnvironment(table, seed);
     this.currentCeilingY = FLOOR_Y + plan.wallHeight;
     this.buildProceduralEnvironment(table, outerRim, plan);
@@ -571,6 +879,7 @@ export class PoolScene {
     if (this.currentBallsRef.length > 0) {
       this.rebuildMenuCloseups(table, this.currentBallsRef);
     }
+    this.requestShadowUpdate();
     return plan.seedCode;
   }
 
@@ -2136,12 +2445,38 @@ export class PoolScene {
     power: number,
     preview: ShotPreview | null,
     showCue: boolean,
-    strikeProgress: number | null
+    strikeProgress: number | null,
+    twinCueBall?: BallState
   ): void {
     if (!cueBall || !cueBall.active || cueBall.pocketing || !showCue) {
+      if (this.lastShadowCueVis) {
+        this.lastShadowCueVis = false;
+        this.requestShadowUpdate();
+      }
       this.cuePivot.visible = false;
       this.aimGroup.visible = false;
+      this.twinAimLine.visible = false;
       return;
+    }
+
+    if (
+      twinCueBall &&
+      twinCueBall.active &&
+      !twinCueBall.pocketing &&
+      preview &&
+      strikeProgress === null
+    ) {
+      const tStart = new THREE.Vector3(twinCueBall.x, BALL_RADIUS, twinCueBall.z);
+      const tEnd = new THREE.Vector3(
+        twinCueBall.x + aimDir.x * Math.min(3.5, preview.distance),
+        BALL_RADIUS,
+        twinCueBall.z + aimDir.z * Math.min(3.5, preview.distance)
+      );
+      this.setLinePoints(this.twinAimLine, tStart, tEnd);
+      this.twinAimLine.computeLineDistances();
+      this.twinAimLine.visible = true;
+    } else {
+      this.twinAimLine.visible = false;
     }
 
     const angle = Math.atan2(aimDir.z, aimDir.x);
@@ -2163,6 +2498,21 @@ export class PoolScene {
       );
     }
     this.cueStick.position.set(-pullGap, 0, 0);
+
+    if (
+      !this.lastShadowCueVis ||
+      Math.abs(cueBall.x - this.lastShadowCueX) > 0.001 ||
+      Math.abs(cueBall.z - this.lastShadowCueZ) > 0.001 ||
+      Math.abs(angle - this.lastShadowCueAngle) > 0.0015 ||
+      Math.abs(pullGap - this.lastShadowCuePull) > 0.0015
+    ) {
+      this.lastShadowCueVis = true;
+      this.lastShadowCueX = cueBall.x;
+      this.lastShadowCueZ = cueBall.z;
+      this.lastShadowCueAngle = angle;
+      this.lastShadowCuePull = pullGap;
+      this.requestShadowUpdate();
+    }
 
     if (!preview || strikeProgress !== null) {
       this.aimGroup.visible = false;
@@ -2303,12 +2653,13 @@ export class PoolScene {
   }
 
   public addCameraOrbit(dx: number, dy: number): void {
+    this.userOrbitedStage = true;
     this.orbitYaw -= dx * 0.0065;
     this.orbitPitch = Math.max(0.26, Math.min(1.48, this.orbitPitch + dy * 0.006));
   }
 
   public addCameraZoom(deltaY: number): void {
-    this.orbitDist = Math.max(6.4, Math.min(26, this.orbitDist + deltaY * 0.008));
+    this.orbitDist = Math.max(6.4, Math.min(34, this.orbitDist + deltaY * 0.008));
   }
 
   public setCameraMode(mode: CameraMode): void {
@@ -2383,6 +2734,42 @@ export class PoolScene {
       (w.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.65;
     }
 
+    // Animate 3D Rim Artifacts, Consumables & 3D Shop items (hover lift, shop spin, trigger hop)
+    for (const item of this.live3DItems) {
+      const isHovered =
+        this.hoveredRimPick !== null &&
+        this.hoveredRimPick.kind === item.meta.kind &&
+        this.hoveredRimPick.index === item.meta.index;
+      if (item.pulse > 0) {
+        item.pulse = Math.max(0, item.pulse - dt * 2.4);
+      }
+      const hop = Math.sin(item.pulse * Math.PI) * 0.14;
+      const hoverLift = isHovered ? 0.065 : 0;
+      const targetY = item.baseY + hop + hoverLift;
+      if (item.meta.kind !== 'shop' && Math.abs(targetY - item.root.position.y) > 0.0015) {
+        this.requestShadowUpdate();
+      }
+      item.root.position.y += (targetY - item.root.position.y) * Math.min(1, dt * 16);
+
+      if (item.meta.kind === 'shop') {
+        item.modelGroup.rotation.y += dt * (isHovered ? 1.1 : 0.45);
+      } else if (isHovered) {
+        item.modelGroup.rotation.y += dt * 0.9;
+      }
+
+      const targetRingAlpha = isHovered ? 0.96 : item.pulse > 0.05 ? 0.92 : 0.5;
+      item.ringMat.opacity += (targetRingAlpha - item.ringMat.opacity) * Math.min(1, dt * 14);
+    }
+
+    const aspect = Math.max(0.32, this.camera.aspect);
+    const portrait = this.isPortraitViewport();
+    const portraitFovScale =
+      aspect < 1.0 ? THREE.MathUtils.clamp(1.0 + (1.0 - aspect) * 0.3, 1.0, 1.2) : 1.0;
+    const refHalfVFov = ((45 * portraitFovScale) * Math.PI) / 360;
+    const tanHalfVFov = Math.tan(refHalfVFov);
+    const tanHalfHFov = Math.max(0.16, tanHalfVFov * aspect);
+    const zoomRatio = this.orbitDist / Math.max(1, this.baseOrbitDist);
+
     if (inMenu) {
       if (!this.wasInMenu || !this.activeCloseup) {
         this.wasInMenu = true;
@@ -2417,15 +2804,30 @@ export class PoolScene {
         }
         this.currentLookAt.set(lx, ly, lz);
       }
+      this.topUpBlend = 0;
     } else {
-      if (this.camMode === 'top') {
-        this.targetCamPos.set(0, this.orbitDist * 1.15, 0.01);
+      if (this.inRoguelikeShop) {
+        const shopFit =
+          aspect < 1.1 ? THREE.MathUtils.clamp(1.08 / Math.max(0.4, aspect), 1.0, 2.35) : 1.0;
+        const backRimZ = this.currentTable ? this.currentTable.bounds.minZ * 0.35 : -0.9;
+        this.targetCamPos.set(0, 3.25 * (0.35 + 0.65 * shopFit), 4.15 * shopFit);
+        this.targetLookAt.set(0, RIM_HEIGHT + 0.16, Math.min(-0.45, backRimZ));
+      } else if (this.camMode === 'top') {
+        // On portrait screens, camera.up=(1,0,0) aligns table length X vertically (cue bottom, rack top)
+        const horizSpan = portrait ? this.tableSpanZ : this.tableSpanX;
+        const vertSpan = portrait ? this.tableSpanX : this.tableSpanZ;
+        const fitTopDist = Math.max(
+          (horizSpan * 0.62) / tanHalfHFov,
+          (vertSpan * 0.58) / tanHalfVFov
+        );
+        const effTopDist = Math.max(this.orbitDist * 1.15, fitTopDist * zoomRatio);
+        this.targetCamPos.set(0, effTopDist, 0);
         this.targetLookAt.set(0, 0, 0);
       } else if (this.camMode === 'cue' && cueBall && cueBall.active && !cueBall.pocketing) {
-        const dist = 4.6;
+        const dist = aspect < 1.0 ? 5.35 : 4.6;
         this.targetCamPos.set(
           cueBall.x - aimDir.x * dist,
-          2.55,
+          aspect < 1.0 ? 2.85 : 2.55,
           cueBall.z - aimDir.z * dist
         );
         this.targetLookAt.set(
@@ -2434,8 +2836,13 @@ export class PoolScene {
           cueBall.z + aimDir.z * 2.8
         );
       } else {
-        const horiz = Math.cos(this.orbitPitch) * this.orbitDist;
-        const y = Math.sin(this.orbitPitch) * this.orbitDist;
+        const projHorizSpan =
+          Math.abs(Math.cos(this.orbitYaw)) * this.tableSpanX +
+          Math.abs(Math.sin(this.orbitYaw)) * this.tableSpanZ;
+        const minHorizDist = (projHorizSpan * 0.6) / tanHalfHFov;
+        const effDist = Math.max(this.orbitDist, minHorizDist * zoomRatio);
+        const horiz = Math.cos(this.orbitPitch) * effDist;
+        const y = Math.sin(this.orbitPitch) * effDist;
         this.targetCamPos.set(
           Math.sin(this.orbitYaw) * horiz,
           y,
@@ -2444,15 +2851,21 @@ export class PoolScene {
         this.targetLookAt.set(0, -0.2, 0);
       }
 
+      const targetTopBlend = this.camMode === 'top' ? 1 : 0;
       if (this.wasInMenu) {
         // Clean VCR cut from close-up B-roll back to gameplay camera without flying through walls
         this.wasInMenu = false;
         this.baseCamPos.copy(this.targetCamPos);
         this.currentLookAt.copy(this.targetLookAt);
+        this.topUpBlend = targetTopBlend;
       } else {
         const lerpRate = 1 - Math.exp(-dt * (this.camMode === 'cue' ? 7 : 6));
         this.baseCamPos.lerp(this.targetCamPos, lerpRate);
         this.currentLookAt.lerp(this.targetLookAt, lerpRate);
+        this.topUpBlend += (targetTopBlend - this.topUpBlend) * lerpRate;
+        if (Math.abs(this.topUpBlend - targetTopBlend) < 0.001) {
+          this.topUpBlend = targetTopBlend;
+        }
       }
     }
 
@@ -2464,15 +2877,16 @@ export class PoolScene {
       } else {
         this.camera.position.copy(this.baseCamPos);
       }
-      const targetFov = this.activeCloseup.fov;
+      const targetFov = Math.min(72, this.activeCloseup.fov * portraitFovScale);
       if (Math.abs(this.camera.fov - targetFov) > 0.005) {
         this.camera.fov = targetFov;
         this.camera.updateProjectionMatrix();
       }
     } else if (camSample) {
       this.camera.position.copy(this.baseCamPos).add(camSample.posOffset);
-      if (Math.abs(this.camera.fov - camSample.fov) > 0.005) {
-        this.camera.fov = camSample.fov;
+      const targetFov = Math.min(78, camSample.fov * portraitFovScale);
+      if (Math.abs(this.camera.fov - targetFov) > 0.005) {
+        this.camera.fov = targetFov;
         this.camera.updateProjectionMatrix();
       }
     } else {
@@ -2492,6 +2906,22 @@ export class PoolScene {
     } else {
       this.shakeIntensity = 0;
     }
+
+    if (this.camMode === 'top' && !inMenu && !this.inRoguelikeShop) {
+      if (portrait) {
+        this.targetCamUp.set(1, 0, 0);
+      } else {
+        this.targetCamUp.set(0, 0, -1);
+      }
+    } else {
+      this.targetCamUp.set(0, 1, 0);
+    }
+    const upRate = 1 - Math.exp(-dt * 8);
+    this.currentCamUp.lerp(this.targetCamUp, this.wasInMenu ? 1 : upRate);
+    if (this.currentCamUp.lengthSq() < 0.01) {
+      this.currentCamUp.set(0.18, 0.96, -0.18);
+    }
+    this.camera.up.copy(this.currentCamUp).normalize();
 
     this.camera.lookAt(
       this.currentLookAt.x + sx,
@@ -2532,8 +2962,17 @@ export class PoolScene {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
 
+    const nowPortrait = this.isPortraitViewport();
+    if (nowPortrait !== this.lastWasPortrait) {
+      this.lastWasPortrait = nowPortrait;
+      if (!this.userOrbitedStage) {
+        this.orbitYaw = nowPortrait ? -1.42 : 0.42;
+        this.orbitPitch = nowPortrait ? 0.86 : 0.82;
+      }
+    }
+
     const { rw, rh } = this.computeInternalResolution(w, h);
-    this.renderer.setPixelRatio(this.vhsLowRes ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setPixelRatio(1);
     this.renderer.setSize(rw, rh, false);
     this.postfx.resize(rw, rh);
   }
