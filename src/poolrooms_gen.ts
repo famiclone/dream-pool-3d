@@ -198,10 +198,17 @@ interface UnderwaterOpticsParams {
   };
 }
 
+/** Shared time uniform driving gentle dual-layer animated underwater caustics & refraction. */
+const sharedCausticsTimeUniform = { value: 0 };
+
+export function setPoolroomsCausticsTime(elapsedSec: number): void {
+  sharedCausticsTimeUniform.value = elapsedSec;
+}
+
 /**
- * Attaches lightweight static underwater optics to tiled floor, submerged steps, deck walls,
+ * Attaches lightweight animated underwater optics to tiled floor, submerged steps, deck walls,
  * and columns below `WATER_Y` (2 texture taps total, 0 extra render passes):
- * - refracts crisp tile UVs and directional shadow-map edges by the wave-slope field
+ * - refracts crisp tile UVs and directional shadow-map edges by the dual-scrolling wave-slope field
  * - applies Beer-Lambert emerald-turquoise depth absorption + waterline meniscus
  * - projects physical ray-splatted caustics with prismatic fringes strictly outside cast shadows
  */
@@ -213,6 +220,7 @@ function attachSubmergedTileOpticsShader<T extends THREE.Material>(
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uUwCaustics = { value: params.causticsTex };
+    shader.uniforms.uUwTime = sharedCausticsTimeUniform;
     shader.uniforms.uUwWaterY = { value: WATER_Y };
     shader.uniforms.uUwSunSlope = { value: params.sunSlope };
     shader.uniforms.uUwAbsorb = { value: params.absorbCoeff };
@@ -254,6 +262,7 @@ function attachSubmergedTileOpticsShader<T extends THREE.Material>(
           '#include <common>',
           'varying vec3 vPassageWorldPos;',
           'uniform sampler2D uUwCaustics;',
+          'uniform float uUwTime;',
           'uniform float uUwWaterY;',
           'uniform vec2 uUwSunSlope;',
           'uniform vec3 uUwAbsorb;',
@@ -269,8 +278,10 @@ function attachSubmergedTileOpticsShader<T extends THREE.Material>(
           'float uwDepth = max(0.0, uUwWaterY - vPassageWorldPos.y);',
           'float uwSubMask = smoothstep(0.0, 0.032, uwDepth);',
           'vec2 uwSurfXZ = vPassageWorldPos.xz + uUwSunSlope * uwDepth;',
-          'vec4 uwCausticA = texture2D(uUwCaustics, uwSurfXZ * 0.135);',
-          'vec4 uwCausticB = texture2D(uUwCaustics, uwSurfXZ * 0.29 + vec2(0.37, 0.61));',
+          'vec2 uwDriftA = vec2(uUwTime * 0.018, uUwTime * 0.011);',
+          'vec2 uwDriftB = vec2(-uUwTime * 0.015, uUwTime * 0.021);',
+          'vec4 uwCausticA = texture2D(uUwCaustics, uwSurfXZ * 0.135 + uwDriftA);',
+          'vec4 uwCausticB = texture2D(uUwCaustics, uwSurfXZ * 0.29 + vec2(0.37, 0.61) + uwDriftB);',
           'vec2 uwRefract = ((uwCausticA.gb - 0.5) * 1.45 + (uwCausticB.gb - 0.5) * 0.55) * min(1.15, uwDepth * 1.25) * uwSubMask;',
           mapChunk,
         ].join('\n')
@@ -386,29 +397,7 @@ export function buildPoolroomsNatatorium(
   const causticsTex = getUnderwaterCausticsTexture();
   const beachBallTex = createBeachBallTexture();
 
-  // Smooth radial gradient texture so underwater abyss sinkholes feather softly into darkness
-  const radialAbyssTex = (() => {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
-    const g = c.getContext('2d')!;
-    const grad = g.createRadialGradient(64, 64, 4, 64, 64, 64);
-    grad.addColorStop(0.0, 'rgba(2, 8, 9, 0.98)');
-    grad.addColorStop(0.42, 'rgba(3, 13, 14, 0.92)');
-    grad.addColorStop(0.72, 'rgba(6, 26, 28, 0.52)');
-    grad.addColorStop(0.9, 'rgba(9, 40, 42, 0.16)');
-    grad.addColorStop(1.0, 'rgba(9, 40, 42, 0.0)');
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 128, 128);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  })();
-
-  const disposableTextures: THREE.Texture[] = [
-    beachBallTex,
-    radialAbyssTex,
-  ];
+  const disposableTextures: THREE.Texture[] = [beachBallTex];
   const closeups: MenuCloseupShot[] = [];
 
   // Room dimensions snapped to 1.60m (2 tiles)
@@ -708,25 +697,6 @@ export function buildPoolroomsNatatorium(
     fov: 35,
     drift: [-0.04, 0.01, 0.03],
   });
-
-  // 4. Softly Feathered Circular Underwater Abyss Sinkholes on the Pool Floor (Image 7!)
-  const pitCount = 2 + Math.floor(rng() * 2);
-  const pitMat = new THREE.MeshBasicMaterial({
-    map: radialAbyssTex,
-    transparent: true,
-    depthWrite: false,
-  });
-  for (let i = 0; i < pitCount; i++) {
-    const px = (i % 2 === 0 ? -1 : 1) * randRange(table.bounds.maxX + 4.2, halfW - 4.2);
-    const pz = randRange(-halfD + 4.5, halfD - 4.5);
-    const pr = randRange(1.85, 2.95);
-    const pit = new THREE.Mesh(
-      new THREE.PlaneGeometry(pr * 2.5, pr * 2.5).rotateX(-Math.PI / 2),
-      pitMat
-    );
-    pit.position.set(px, POOL_BOTTOM_Y + 0.025, pz);
-    envGroup.add(pit);
-  }
 
   // Track ceiling circular cutouts (`spiral stair oculus` & `hanging ladder manhole`)
   const ceilingHoles: { x: number; z: number; r: number }[] = [];
@@ -1475,16 +1445,51 @@ export function buildPoolroomsNatatorium(
           color: new THREE.Color(glowColor).multiplyScalar(2.1),
         })
       );
+
+      // Soft feathered gradient texture so sunbeams originate inside the arch with no hard edges
+      const beamCanvas = document.createElement('canvas');
+      beamCanvas.width = 64;
+      beamCanvas.height = 128;
+      const bCtx = beamCanvas.getContext('2d')!;
+      const vGrad = bCtx.createLinearGradient(0, 0, 0, 128);
+      vGrad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+      vGrad.addColorStop(0.09, 'rgba(255,255,255,0.88)');
+      vGrad.addColorStop(0.32, 'rgba(255,255,255,0.72)');
+      vGrad.addColorStop(0.72, 'rgba(255,255,255,0.28)');
+      vGrad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+      bCtx.fillStyle = vGrad;
+      bCtx.fillRect(0, 0, 64, 128);
+      bCtx.globalCompositeOperation = 'destination-in';
+      const hGrad = bCtx.createLinearGradient(0, 0, 64, 0);
+      hGrad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+      hGrad.addColorStop(0.22, 'rgba(255,255,255,1.0)');
+      hGrad.addColorStop(0.78, 'rgba(255,255,255,1.0)');
+      hGrad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+      bCtx.fillStyle = hGrad;
+      bCtx.fillRect(0, 0, 64, 128);
+      const beamTex = new THREE.CanvasTexture(beamCanvas);
+      beamTex.colorSpace = THREE.SRGBColorSpace;
+      disposableTextures.push(beamTex);
+
       const beamMat = registerMat(
         new THREE.MeshBasicMaterial({
           color: glowColor,
+          map: beamTex,
           transparent: true,
-          opacity: 0.065,
+          opacity: 0.14,
           side: THREE.DoubleSide,
           depthWrite: false,
         }),
-        0.065
+        0.14
       );
+
+      // Anchor beam top edge directly inside the arched window opening down to the water surface
+      const winTopWorldY = wallBottom + winSpringLocal + winR - 0.12;
+      const beamTiltX = -0.68;
+      const beamTopZ = -0.32;
+      const beamHeight = Math.max(2.5, (winTopWorldY - (WATER_Y - 0.08)) / Math.cos(beamTiltX));
+      const beamCenterY = winTopWorldY - beamHeight * 0.5 * Math.cos(beamTiltX);
+      const beamCenterZ = beamTopZ + beamHeight * 0.5 * Math.sin(-beamTiltX);
 
       for (let i = 0; i < winCount; i++) {
         const u = (i - (winCount - 1) / 2) * winSpacing;
@@ -1492,10 +1497,10 @@ export function buildPoolroomsNatatorium(
         pane.position.set(u, wallBottom + winSillLocal + 2.8, -1.02);
         sunGroup.add(pane);
 
-        // Soft volumetric slanting sunbeam shaft reaching toward the emerald water
-        const beam = new THREE.Mesh(new THREE.PlaneGeometry(winR * 2.2, 11.5), beamMat);
-        beam.position.set(u, WATER_Y + 3.4, 3.6);
-        beam.rotation.x = -0.68;
+        // Soft volumetric slanting sunbeam shaft anchored inside the arched window opening
+        const beam = new THREE.Mesh(new THREE.PlaneGeometry(winR * 2.0, beamHeight), beamMat);
+        beam.position.set(u, beamCenterY, beamCenterZ);
+        beam.rotation.x = beamTiltX;
         sunGroup.add(beam);
       }
 

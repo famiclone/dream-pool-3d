@@ -365,6 +365,9 @@ body,
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(9.25rem, 1fr));
   gap: 0.625rem;
+  max-height: min(64dvh, 34rem);
+  overflow-y: auto;
+  padding-right: 0.35rem;
 }
 
 .stage-card {
@@ -390,6 +393,18 @@ body,
 .stage-card.active {
   border-color: var(--osd-white);
   background: rgba(243, 246, 255, 0.18);
+}
+
+.stage-card.locked {
+  opacity: 0.42;
+  cursor: not-allowed;
+  border-color: rgba(243, 246, 255, 0.2);
+  color: var(--osd-dim);
+}
+
+.stage-card.locked:hover {
+  border-color: rgba(243, 246, 255, 0.2);
+  color: var(--osd-dim);
 }
 
 .stage-card svg {

@@ -6,7 +6,7 @@ import {
 } from './artifacts3d';
 import type { HandheldCameraSample } from './effects/handheld-camcorder';
 import { BALL_RADIUS, offsetPolygon } from './levels';
-import { buildPoolroomsNatatorium } from './poolrooms_gen';
+import { buildPoolroomsNatatorium, setPoolroomsCausticsTime } from './poolrooms_gen';
 import { PostFXPipeline } from './postfx';
 import type { ArtifactId, ConsumableId, ShopOffer } from './roguelike';
 import {
@@ -2674,6 +2674,7 @@ export class PoolScene {
     camSample?: HandheldCameraSample
   ): void {
     this.elapsed += dt;
+    setPoolroomsCausticsTime(this.elapsed);
 
     if (this.motes) {
       this.motes.rotation.y += dt * 0.015;

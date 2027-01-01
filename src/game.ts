@@ -37,6 +37,7 @@ import { PoolScene } from './scene';
 import type { BallState, CameraMode, GamePhase, PhysicsEvent, TableDef, Vec2 } from './types';
 
 const FIXED_PHYSICS_DT = 1 / 120;
+const UNLOCKED_STORAGE_KEY = 'dreampool_unlocked_count';
 
 export class LunarPoolGame {
   private scene: PoolScene;
@@ -57,6 +58,9 @@ export class LunarPoolGame {
   private paused = false;
   private mainMenuIdx = 0;
   private stageIndex = 0;
+  private unlockedCount = 1;
+  private playerCamMode: CameraMode = 'orbit';
+  private autoOpponentTopActive = false;
   private table: TableDef = TABLES[0];
   private balls: BallState[] = [];
 
@@ -173,6 +177,7 @@ export class LunarPoolGame {
   private elBtnPauseRestart = document.getElementById('btn-pause-restart')!;
   private elBtnPauseStages = document.getElementById('btn-pause-stages')!;
   private elOverlayStages = document.getElementById('overlay-stages')!;
+  private elStagesHeaderTitle = document.getElementById('stages-header-title')!;
   private elOverlayClear = document.getElementById('overlay-clear')!;
   private elOverlayGameover = document.getElementById('overlay-gameover')!;
   private elStagesGrid = document.getElementById('stages-grid')!;
@@ -192,6 +197,7 @@ export class LunarPoolGame {
       this.effects.vhsSampler.triggerOneShot('ambient', 0.16, 0.55, 0.48);
     };
     this.effects.camcorder.bindDOM();
+    this.unlockedCount = this.loadUnlockedCount();
     this.buildStagePicker();
     this.bindMultiplayerCallbacks();
     this.touchUiEnabled =
@@ -202,6 +208,58 @@ export class LunarPoolGame {
     this.lastTime = performance.now();
     this.lastRenderMs = 0;
     this.loop(this.lastTime);
+  }
+
+  private loadUnlockedCount(): number {
+    try {
+      const raw = window.localStorage.getItem(UNLOCKED_STORAGE_KEY);
+      const parsed = raw ? parseInt(raw, 10) : 1;
+      if (!Number.isFinite(parsed) || parsed < 1) return 1;
+      return Math.min(TABLES.length, parsed);
+    } catch {
+      return 1;
+    }
+  }
+
+  private saveUnlockedCount(): void {
+    try {
+      window.localStorage.setItem(UNLOCKED_STORAGE_KEY, String(this.unlockedCount));
+    } catch {
+      // ignore storage quota / privacy mode errors
+    }
+  }
+
+  private unlockNextChannelAfterWin(clearedStageIdx: number): void {
+    const target = Math.min(TABLES.length, clearedStageIdx + 2);
+    if (target > this.unlockedCount) {
+      this.unlockedCount = target;
+      this.saveUnlockedCount();
+      this.buildStagePicker();
+      this.highlightStageCard();
+    }
+  }
+
+  private syncTurnCameraMode(): void {
+    if (this.phase === 'menu' || this.phase === 'roguelike_shop') {
+      return;
+    }
+    const opponentTurn =
+      !this.rogue.active &&
+      !this.isMyTurn() &&
+      this.phase !== 'stage_clear' &&
+      this.phase !== 'game_over';
+
+    if (opponentTurn) {
+      this.autoOpponentTopActive = true;
+      if (this.scene.camMode !== 'top') {
+        this.scene.setCameraMode('top');
+      }
+    } else if (this.autoOpponentTopActive) {
+      this.autoOpponentTopActive = false;
+      if (this.scene.camMode !== this.playerCamMode) {
+        this.scene.setCameraMode(this.playerCamMode);
+      }
+    }
   }
 
   private isMyTurn(): boolean {
@@ -723,6 +781,7 @@ export class LunarPoolGame {
     }
 
     this.updateTouchControlsHUD();
+    this.syncTurnCameraMode();
     this.updateRogueHoverTip();
     this.syncMenuOrPauseEffects();
   }
@@ -1039,6 +1098,9 @@ export class LunarPoolGame {
     this.audio.playStageClear();
     this.effects.triggerStageClear();
     const didIWin = winner === this.mp.localPlayer;
+    if (didIWin) {
+      this.unlockNextChannelAfterWin(this.stageIndex);
+    }
 
     this.elClearEyebrow.textContent = tiebreakWin
       ? `ONLINE 1V1 • FINAL BALL TIEBREAK`
@@ -1058,14 +1120,22 @@ export class LunarPoolGame {
     this.updateHUD();
   }
 
-  private setCameraMode(mode: CameraMode): void {
+  private setCameraMode(mode: CameraMode, fromPlayer = false): void {
+    if (fromPlayer) {
+      this.playerCamMode = mode;
+      if (!this.isMyTurn() && this.autoOpponentTopActive) {
+        this.updateTouchControlsHUD();
+        return;
+      }
+    }
     this.scene.setCameraMode(mode);
   }
 
   private cycleCameraMode(): void {
     const order: CameraMode[] = ['orbit', 'cue', 'top'];
-    const idx = order.indexOf(this.scene.camMode);
-    this.setCameraMode(order[(idx + 1) % order.length]);
+    const base = this.autoOpponentTopActive ? this.playerCamMode : this.scene.camMode;
+    const idx = order.indexOf(base);
+    this.setCameraMode(order[(idx + 1) % order.length], true);
   }
 
   private toggleVHS(): void {
@@ -1082,29 +1152,42 @@ export class LunarPoolGame {
   }
 
   private buildStagePicker(): void {
+    this.elStagesHeaderTitle.textContent = `SELECT CHANNEL // ${String(
+      this.unlockedCount
+    ).padStart(2, '0')}/${TABLES.length}`;
     this.elStagesGrid.innerHTML = '';
     TABLES.forEach((t, i) => {
+      const unlocked = i < this.unlockedCount;
       const btn = document.createElement('button');
-      btn.className = 'stage-card';
+      btn.className = unlocked ? 'stage-card' : 'stage-card locked';
       btn.dataset.index = String(i);
-      btn.innerHTML = `
-        <span class="num">CH${String(i + 1).padStart(2, '0')}</span>
-        ${tableToSvg(t)}
-        <span class="name">${t.name}</span>
-        <span class="zone">${t.theme.surfaceLabel}</span>
-      `;
-      btn.addEventListener('click', () => {
-        this.audio.unlock();
-        this.audio.playMenuTransition();
-        this.elOverlayStages.classList.remove('visible');
-        if (this.onlineMatchActive) {
-          this.mp.disconnect(true);
-          this.onlineMatchActive = false;
-        }
-        this.rogue.active = false;
-        this.elBtnReplayStage.textContent = 'REMATCH';
-        this.loadStage(i, false);
-      });
+      btn.disabled = !unlocked;
+      btn.innerHTML = unlocked
+        ? `
+          <span class="num">CH${String(i + 1).padStart(2, '0')}</span>
+          ${tableToSvg(t)}
+          <span class="name">${t.name}</span>
+          <span class="zone">${t.theme.surfaceLabel}</span>
+        `
+        : `
+          <span class="num">CH${String(i + 1).padStart(2, '0')}</span>
+          <span class="name">LOCKED</span>
+          <span class="zone">CLEAR CH${String(i).padStart(2, '0')}</span>
+        `;
+      if (unlocked) {
+        btn.addEventListener('click', () => {
+          this.audio.unlock();
+          this.audio.playMenuTransition();
+          this.elOverlayStages.classList.remove('visible');
+          if (this.onlineMatchActive) {
+            this.mp.disconnect(true);
+            this.onlineMatchActive = false;
+          }
+          this.rogue.active = false;
+          this.elBtnReplayStage.textContent = 'REMATCH';
+          this.loadStage(i, false);
+        });
+      }
       this.elStagesGrid.appendChild(btn);
     });
   }
@@ -1396,11 +1479,12 @@ export class LunarPoolGame {
       if (winner === 1) {
         this.audio.playStageClear();
         this.effects.triggerStageClear();
+        this.unlockNextChannelAfterWin(this.stageIndex);
         const isLast = this.stageIndex === TABLES.length - 1;
         this.elClearEyebrow.textContent = tiebreakWin
           ? '1V1 VS AI • FINAL BALL TIEBREAK'
           : isLast
-            ? 'ALL 10 CHANNELS CLEARED'
+            ? `ALL ${TABLES.length} CHANNELS CLEARED`
             : `${this.table.zoneCode} • CLEARED`;
         this.elClearTitle.textContent = 'YOU WIN';
         this.elBtnNextStage.textContent = isLast ? 'RESTART TAPE' : 'NEXT CH ▸';
@@ -1449,7 +1533,8 @@ export class LunarPoolGame {
       this.onlineMatchActive = false;
       this.peerDisconnectedInMatch = false;
       this.elBtnReplayStage.textContent = 'REMATCH';
-      this.loadStage(0, false);
+      const resumeIdx = Math.min(this.unlockedCount - 1, TABLES.length - 1);
+      this.loadStage(resumeIdx, false);
     } else if (idx === 1) {
       this.rogue.active = false;
       this.refreshOnlineLobbyUI();
@@ -1496,14 +1581,16 @@ export class LunarPoolGame {
     document.getElementById('btn-online-prev-ch')!.addEventListener('click', () => {
       this.audio.unlock();
       this.audio.playUiClick();
-      this.onlineLobbyStageIdx = (this.onlineLobbyStageIdx - 1 + TABLES.length) % TABLES.length;
+      const maxCh = Math.max(1, this.unlockedCount);
+      this.onlineLobbyStageIdx = (this.onlineLobbyStageIdx - 1 + maxCh) % maxCh;
       this.refreshOnlineLobbyUI();
     });
 
     document.getElementById('btn-online-next-ch')!.addEventListener('click', () => {
       this.audio.unlock();
       this.audio.playUiClick();
-      this.onlineLobbyStageIdx = (this.onlineLobbyStageIdx + 1) % TABLES.length;
+      const maxCh = Math.max(1, this.unlockedCount);
+      this.onlineLobbyStageIdx = (this.onlineLobbyStageIdx + 1) % maxCh;
       this.refreshOnlineLobbyUI();
     });
 
@@ -1888,9 +1975,9 @@ export class LunarPoolGame {
                 this.effects.camcorder.addRockerZoom(-dPinch * 2.6);
                 this.scene.addCameraZoom(-dPinch * 1.4);
               }
-              if (Math.hypot(dMidX, dMidY) > 0.4 && this.scene.camMode !== 'top') {
+              if (this.isMyTurn() && Math.hypot(dMidX, dMidY) > 0.4 && this.scene.camMode !== 'top') {
                 if (this.scene.camMode !== 'orbit') {
-                  this.setCameraMode('orbit');
+                  this.setCameraMode('orbit', true);
                   this.updateTouchControlsHUD();
                 }
                 this.scene.addCameraOrbit(dMidX * 1.15, dMidY * 1.15);
@@ -1911,9 +1998,9 @@ export class LunarPoolGame {
         );
 
         if (this.touchMode === 'orbit') {
-          if (this.scene.camMode !== 'top') {
+          if (this.isMyTurn() && this.scene.camMode !== 'top') {
             if (this.scene.camMode !== 'orbit') {
-              this.setCameraMode('orbit');
+              this.setCameraMode('orbit', true);
               this.updateTouchControlsHUD();
             }
             this.scene.addCameraOrbit(tdx * 1.1, tdy * 1.1);
@@ -1964,8 +2051,8 @@ export class LunarPoolGame {
       this.lastPointerY = e.clientY;
 
       if (this.pointerRight) {
-        if (this.scene.camMode !== 'orbit') this.setCameraMode('orbit');
-        this.scene.addCameraOrbit(dx, dy);
+        if (this.isMyTurn() && this.scene.camMode !== 'orbit') this.setCameraMode('orbit', true);
+        if (this.isMyTurn()) this.scene.addCameraOrbit(dx, dy);
         return;
       }
 
@@ -2469,11 +2556,11 @@ export class LunarPoolGame {
       }
     }
 
-    // Right Analog Stick -> 3D Camera Orbit
-    if (Math.hypot(gp.rx, gp.ry) > 0.02) {
+    // Right Analog Stick -> 3D Camera Orbit (only during player's own turn)
+    if (this.isMyTurn() && Math.hypot(gp.rx, gp.ry) > 0.02) {
       if (this.scene.camMode !== 'top' || Math.hypot(gp.rx, gp.ry) > 0.45) {
         if (this.scene.camMode !== 'orbit') {
-          this.setCameraMode('orbit');
+          this.setCameraMode('orbit', true);
           this.updateTouchControlsHUD();
         }
         this.scene.addCameraOrbit(gp.rx * dt * 210, gp.ry * dt * 165);

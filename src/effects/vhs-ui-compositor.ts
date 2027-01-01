@@ -172,7 +172,10 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
         sig += `:${ov.textContent ?? ''}`;
       } else if (id === 'overlay-stages') {
         const activeCard = ov.querySelector('.stage-card.active');
-        sig += `:${this.getStableElId(activeCard)}:${ov.children.length}`;
+        const grid = document.getElementById('stages-grid');
+        const lockedCount = grid ? grid.querySelectorAll('.stage-card.locked').length : 0;
+        const header = document.getElementById('stages-header-title')?.textContent ?? '';
+        sig += `:${this.getStableElId(activeCard)}:${ov.children.length}:${lockedCount}:${Math.round(grid?.scrollTop ?? 0)}:${header}`;
       } else {
         sig += `:${ov.className}:${ov.textContent ?? ''}`;
       }
@@ -308,6 +311,15 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       return;
     }
 
+    const isScrollClip = root.id === 'stages-grid';
+    if (isScrollClip) {
+      const r = root.getBoundingClientRect();
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(r.left, r.top, r.width, r.height);
+      this.ctx.clip();
+    }
+
     const childNodes = root.childNodes;
     for (let i = 0; i < childNodes.length; i++) {
       const node = childNodes[i];
@@ -316,6 +328,10 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       } else if (node.nodeType === Node.TEXT_NODE) {
         this.drawTextNode(node as Text, root, null);
       }
+    }
+
+    if (isScrollClip) {
+      this.ctx.restore();
     }
   }
 
@@ -477,18 +493,25 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       const r = el.getBoundingClientRect();
       if (r.width <= 0) return;
       const isCard = cl.contains('stage-card');
-      const hovered = isCard && (el.matches(':hover') || cl.contains('gp-focus'));
+      const isLocked = isCard && cl.contains('locked');
+      const hovered = isCard && !isLocked && (el.matches(':hover') || cl.contains('gp-focus'));
       const active = isCard && cl.contains('active');
       const bw = Math.max(1, 2 * this.uiScale);
 
-      ctx.fillStyle = active ? 'rgba(243, 246, 255, 0.20)' : 'rgba(0, 0, 0, 0.34)';
+      ctx.fillStyle = isLocked
+        ? 'rgba(0, 0, 0, 0.24)'
+        : active
+          ? 'rgba(243, 246, 255, 0.20)'
+          : 'rgba(0, 0, 0, 0.34)';
       ctx.fillRect(r.left, r.top, r.width, r.height);
 
-      ctx.strokeStyle = hovered
-        ? '#ffe27a'
-        : active
-          ? '#f3f6ff'
-          : 'rgba(243, 246, 255, 0.38)';
+      ctx.strokeStyle = isLocked
+        ? 'rgba(243, 246, 255, 0.16)'
+        : hovered
+          ? '#ffe27a'
+          : active
+            ? '#f3f6ff'
+            : 'rgba(243, 246, 255, 0.38)';
       ctx.lineWidth = bw;
       ctx.strokeRect(r.left + bw * 0.5, r.top + bw * 0.5, r.width - bw, r.height - bw);
     }
@@ -607,6 +630,9 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       return { color: '#f3f6ff', alpha: 1 };
     }
     const btn = el.closest('button');
+    if (btn && btn.classList.contains('locked')) {
+      return { color: 'rgba(232, 239, 255, 0.42)', alpha: 0.72 };
+    }
     if (btn && (btn.matches(':hover') || btn.classList.contains('gp-focus'))) {
       return { color: '#ffe27a', alpha: 1 };
     }
