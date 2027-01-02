@@ -37,6 +37,9 @@ const VhsSampleCompositeShader = {
     uMix: { value: 0.0 },
     uDistort: { value: 0.0 },
     uFlipX: { value: 0.0 },
+    uMotionVec: { value: new THREE.Vector2(0, 0) },
+    uMotionZoom: { value: 0.0 },
+    uMotionRoll: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -60,6 +63,9 @@ const VhsSampleCompositeShader = {
     uniform float uMix;
     uniform float uDistort;
     uniform float uFlipX;
+    uniform vec2 uMotionVec;
+    uniform float uMotionZoom;
+    uniform float uMotionRoll;
     varying vec2 vUv;
 
     float hash12(vec2 p) {
@@ -265,6 +271,52 @@ const VhsSampleCompositeShader = {
       return outCol;
     }
 
+    /**
+     * Whip-pan 1/60s camcorder shutter smear + Vidicon/CCD highlight persistence + trailing chroma lag.
+     * Skipped completely (0 texture reads) when camera velocity is below threshold.
+     * Keeps electronic camcorder OSD (tUi) stationary on the viewfinder while smearing the 3D scene.
+     */
+    vec3 applyVhsWhipPanBlur(vec2 panUv, vec2 rawUv, vec2 mVec, vec3 analogCol) {
+      float mLen2 = dot(mVec, mVec);
+      if (mLen2 < 1.4e-7) {
+        return analogCol;
+      }
+
+      // Stochastic sub-tap jitter removes discrete ghost banding on rapid 180-degree whip-pans
+      float jitter = (hash12(gl_FragCoord.xy + vec2(fract(uTime * 31.7) * 97.0, 19.3)) - 0.5) * 0.13;
+
+      vec3 acc = vec3(0.0);
+      float wSum = 0.0;
+      for (int i = 0; i < 7; i++) {
+        // Asymmetric shutter window (-0.62 .. +0.42) so bright highlights leave a subtle trailing streak
+        float t = -0.62 + (float(i) / 6.0) * 1.04 + jitter;
+        vec2 tapUv = clamp(panUv + mVec * t, 0.001, 0.999);
+        vec3 s = texture2D(tDiffuse, tapUv).rgb;
+        float lum = dot(s, vec3(0.299, 0.587, 0.114));
+        float hiPersist = 1.0 + (t < 0.0 ? 0.72 : 0.2) * smoothstep(0.66, 0.98, lum);
+        float w = (1.12 - abs(t) * 0.85) * hiPersist;
+        acc += s * w;
+        wSum += w;
+      }
+      vec3 smearedScene = acc / max(0.001, wSum);
+
+      // Trailing low-bandwidth VHS color-under chroma lag behind rapid camera motion
+      vec2 lagUv = clamp(panUv - mVec * 0.88, 0.001, 0.999);
+      vec2 lagChroma = rgb2ycbcr(texture2D(tDiffuse, lagUv).rgb).yz;
+      vec3 smearYcc = rgb2ycbcr(smearedScene);
+      float strength = clamp(sqrt(mLen2) / 0.012, 0.0, 1.0);
+      smearYcc.yz = mix(smearYcc.yz, lagChroma, 0.36 * strength);
+      vec3 vhsSmeared = ycbcr2rgb(smearYcc);
+
+      // Re-composite stationary electronic camcorder OSD (tUi) over smeared 3D scene
+      if (uUiActive > 0.5) {
+        vec4 ui = texture2D(tUi, clamp(rawUv, 0.001, 0.999));
+        vhsSmeared = mix(vhsSmeared, analogCol, ui.a);
+      }
+
+      return mix(analogCol, vhsSmeared, clamp(strength * 0.92, 0.0, 0.92));
+    }
+
     void main() {
       vec2 sceneUv = vUv;
       vec3 cleanVhs = vec3(0.0);
@@ -315,8 +367,21 @@ const VhsSampleCompositeShader = {
         }
       }
 
+      // 60i interlaced odd/even scanline horizontal combing shear during rapid whip-pans
+      vec2 centeredMotionUv = sceneUv - 0.5;
+      vec2 mVec =
+        uMotionVec +
+        centeredMotionUv * uMotionZoom +
+        vec2(-centeredMotionUv.y, centeredMotionUv.x) * uMotionRoll;
+      vec2 sampleUv = sceneUv;
+      if (dot(mVec, mVec) >= 1.4e-7) {
+        float fieldSign = mod(floor(vUv.y * 480.0), 2.0) - 0.5;
+        sampleUv = clamp(sceneUv + mVec * (fieldSign * 0.34), vec2(0.001), vec2(0.999));
+      }
+
       float chromaShift = (0.0025 + 0.013 * rowEnergy) * uDistort * uMix;
-      vec3 baseCol = sampleAnalogAndComposite(sceneUv, chromaShift);
+      vec3 baseCol = sampleAnalogAndComposite(sampleUv, chromaShift);
+      baseCol = applyVhsWhipPanBlur(sampleUv, sceneUv, mVec, baseCol);
       baseCol = applyVhsTapeGrade(vUv, baseCol);
 
       // Screen-blend the black-keyed VHS static sample over the analog-blurred scene + fonts
@@ -448,6 +513,9 @@ export class PostFXPipeline {
       this.vhsSamplePass.uniforms.uComposite.value = 0.0;
       this.vhsSamplePass.uniforms.uMoire.value = 0.0;
       this.vhsSamplePass.uniforms.uUiActive.value = 0.0;
+      this.vhsSamplePass.uniforms.uMotionVec.value.set(0, 0);
+      this.vhsSamplePass.uniforms.uMotionZoom.value = 0.0;
+      this.vhsSamplePass.uniforms.uMotionRoll.value = 0.0;
     }
     this.bloomPass.strength = enabled ? 0.26 : 0.12;
   }
@@ -480,6 +548,18 @@ export class PostFXPipeline {
 
   public setNoiseIntensity(amount: number): void {
     this.vhsSamplePass.uniforms.uNoise.value = this.vhsEnabled ? amount : 0.0;
+  }
+
+  public setMotionBlur(panX: number, panY: number, zoom: number, roll: number): void {
+    if (!this.vhsEnabled) {
+      this.vhsSamplePass.uniforms.uMotionVec.value.set(0, 0);
+      this.vhsSamplePass.uniforms.uMotionZoom.value = 0.0;
+      this.vhsSamplePass.uniforms.uMotionRoll.value = 0.0;
+      return;
+    }
+    this.vhsSamplePass.uniforms.uMotionVec.value.set(panX, panY);
+    this.vhsSamplePass.uniforms.uMotionZoom.value = zoom;
+    this.vhsSamplePass.uniforms.uMotionRoll.value = roll;
   }
 
   public setVhsSampleFrame(

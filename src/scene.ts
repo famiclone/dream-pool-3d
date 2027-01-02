@@ -6,7 +6,11 @@ import {
 } from './artifacts3d';
 import type { HandheldCameraSample } from './effects/handheld-camcorder';
 import { BALL_RADIUS, offsetPolygon } from './levels';
-import { buildPoolroomsNatatorium, setPoolroomsCausticsTime } from './poolrooms_gen';
+import {
+  buildPoolroomsNatatorium,
+  type FloatingPoolProp,
+  setPoolroomsCausticsTime,
+} from './poolrooms_gen';
 import { PostFXPipeline } from './postfx';
 import type { ArtifactId, ConsumableId, ShopOffer } from './roguelike';
 import {
@@ -166,14 +170,16 @@ export class PoolScene {
   private flickerTimer = 0;
   private motes: THREE.Points | null = null;
   private waterMeshes: THREE.Mesh[] = [];
-  private floatingBeachBalls: { mesh: THREE.Mesh; baseX: number; baseZ: number; phase: number }[] = [];
+  private floatingBeachBalls: FloatingPoolProp[] = [];
   private envTextures: THREE.Texture[] = [];
   private occludables: OccludableItem[] = [];
   private ceilingMats: OccludableMatEntry[] = [];
   private currentCeilingY = 8.0;
   private ceilingOpacity = 1.0;
-  private currentBiome = '';
   private currentTable: TableDef | null = null;
+  private currentTileBaseTint = '#ffffff';
+  private isNightEnv = false;
+  private tableTileMats: THREE.MeshStandardMaterial[] = [];
   private currentSeed = randomSeed();
 
   // Cue stick
@@ -236,6 +242,16 @@ export class PoolScene {
   private wasInMenu = false;
   private currentBallsRef: BallState[] = [];
   public onMenuCameraCut: (() => void) | null = null;
+  public onCameraMotion:
+    | ((dt: number, panX: number, panY: number, zoom: number, roll: number) => void)
+    | null = null;
+
+  private prevCamQuat = new THREE.Quaternion();
+  private prevFocusDist = 15.2;
+  private prevCamFov = 44;
+  private suppressMotionFrames = 2;
+  private tmpDeltaQuat = new THREE.Quaternion();
+  private tmpDeltaEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   private tmpAxis = new THREE.Vector3();
   private tmpQuat = new THREE.Quaternion();
@@ -474,6 +490,7 @@ export class PoolScene {
     const theme = table.theme;
 
     this.disposeGroup(this.tableGroup);
+    this.tableTileMats = [];
     this.disposeGroup(this.sealedDrainGroup);
     this.disposeGroup(this.ballGroup);
     this.ballMeshes.clear();
@@ -504,10 +521,11 @@ export class PoolScene {
       theme.biome === 'corridor' ? 0.96 : theme.biome === 'parking' ? 0.72 : 0.86;
     this.keyLight.color.set(theme.lightColor);
     this.keyLight.intensity = theme.lightIntensity;
+    this.fillLight.intensity = theme.biome === 'poolrooms' ? 0 : 0.38;
     this.accentLight.color.set(theme.accentLight);
-    this.accentLight.intensity = theme.biome === 'parking' ? 14 : 8;
+    this.accentLight.intensity =
+      theme.biome === 'poolrooms' ? 0 : theme.biome === 'parking' ? 14 : 8;
 
-    this.currentBiome = theme.biome;
     const outerRim = offsetPolygon(table.outer, RIM_WIDTH);
 
     // 1. Procedurally generate surrounding rooms, walls, portals, doors, stairs & lights
@@ -522,20 +540,7 @@ export class PoolScene {
     // 4. Spawn billiard balls
     this.spawnBallMeshes(balls);
 
-    const lightFloor =
-      theme.biome === 'poolrooms' ||
-      theme.biome === 'corridor' ||
-      theme.biome === 'dreamcore';
-    const guideMain = lightFloor ? '#294245' : '#f5f0e6';
-    const guideTarget = lightFloor ? '#9e5e24' : '#e8cb8e';
-    (this.aimLine.material as THREE.LineDashedMaterial).color.set(guideMain);
-    (this.twinAimLine.material as THREE.LineDashedMaterial).color.set(guideMain);
-    (this.bounceLine.material as THREE.LineDashedMaterial).color.set(guideMain);
-    (this.targetLine.material as THREE.LineBasicMaterial).color.set(guideTarget);
-    (this.ghostRing.material as THREE.MeshBasicMaterial).color.set(guideMain);
-    (this.ghostBall.material as THREE.MeshBasicMaterial).color.set(
-      lightFloor ? '#41696e' : '#f5f0e6'
-    );
+    this.syncAimGuideColors(theme.biome);
 
     const spanX = table.bounds.maxX - table.bounds.minX + RIM_WIDTH * 2;
     const spanZ = table.bounds.maxZ - table.bounds.minZ + RIM_WIDTH * 2;
@@ -550,7 +555,35 @@ export class PoolScene {
     this.orbitPitch = portrait ? 0.86 : 0.82;
 
     this.rebuildMenuCloseups(table, balls);
+    this.suppressMotionFrames = 2;
     this.requestShadowUpdate();
+  }
+
+  private syncAimGuideColors(biome: TableDef['theme']['biome']): void {
+    const lightFloor =
+      !this.isNightEnv &&
+      (biome === 'poolrooms' || biome === 'corridor' || biome === 'dreamcore');
+    const guideMain = this.isNightEnv
+      ? '#c8f1f7'
+      : lightFloor
+        ? '#294245'
+        : '#f5f0e6';
+    const guideTarget = this.isNightEnv
+      ? '#ffd48f'
+      : lightFloor
+        ? '#9e5e24'
+        : '#e8cb8e';
+    const ghostCol = this.isNightEnv
+      ? '#aef0fa'
+      : lightFloor
+        ? '#41696e'
+        : '#f5f0e6';
+    (this.aimLine.material as THREE.LineDashedMaterial).color.set(guideMain);
+    (this.twinAimLine.material as THREE.LineDashedMaterial).color.set(guideMain);
+    (this.bounceLine.material as THREE.LineDashedMaterial).color.set(guideMain);
+    (this.targetLine.material as THREE.LineBasicMaterial).color.set(guideTarget);
+    (this.ghostRing.material as THREE.MeshBasicMaterial).color.set(guideMain);
+    (this.ghostBall.material as THREE.MeshBasicMaterial).color.set(ghostCol);
   }
 
   public spawnBallMeshes(balls: BallState[]): void {
@@ -834,23 +867,40 @@ export class PoolScene {
       this.envTextures = res.disposableTextures;
       this.envCloseups = res.closeups;
       this.currentCeilingY = res.ceilY;
+      this.currentTileBaseTint = res.tableTileTint;
+      for (const m of this.tableTileMats) {
+        m.color.set(this.currentTileBaseTint);
+      }
 
-      // Apply dynamic sunlit vs aquapark vs vaulted-crypt Poolrooms lighting & fog
+      // Apply dynamic sunlit vs aquapark vs vaulted-crypt vs night Poolrooms lighting & fog
       const L = res.lighting;
+      this.isNightEnv = Boolean(L.isNight);
+      this.scene.environmentIntensity = this.isNightEnv ? 0.36 : 0.88;
+      this.syncAimGuideColors(table.theme.biome);
       this.scene.background = new THREE.Color(L.bgColor);
       this.scene.fog = new THREE.FogExp2(L.fogColor, L.fogDensity);
       this.hemiLight.color.set(L.hemiSky);
       this.hemiLight.groundColor.set(L.hemiGround);
-      this.hemiLight.intensity = L.hemiIntensity;
+      this.hemiLight.intensity = this.isNightEnv ? L.hemiIntensity : L.hemiIntensity + 0.08;
+      this.fillLight.intensity = 0;
+      this.accentLight.intensity = 0;
       this.keyLight.color.set(L.keyColor);
       this.keyLight.intensity = L.keyIntensity;
-      this.keyLight.position.set(L.keyPos[0], L.keyPos[1], L.keyPos[2]);
       const sd = L.shadowExtent;
+      const keyLen = Math.hypot(L.keyPos[0], L.keyPos[1], L.keyPos[2]) || 1;
+      const keyDist = Math.max(46, sd + 16);
+      const keyScale = keyDist / keyLen;
+      this.keyLight.position.set(
+        L.keyPos[0] * keyScale,
+        L.keyPos[1] * keyScale,
+        L.keyPos[2] * keyScale
+      );
+      this.keyLight.shadow.camera.near = 2.0;
       this.keyLight.shadow.camera.left = -sd;
       this.keyLight.shadow.camera.right = sd;
       this.keyLight.shadow.camera.top = sd;
       this.keyLight.shadow.camera.bottom = -sd;
-      this.keyLight.shadow.camera.far = 72;
+      this.keyLight.shadow.camera.far = Math.max(105, keyDist * 2.25);
       this.keyLight.shadow.camera.updateProjectionMatrix();
 
       this.collectCeilingMaterials();
@@ -859,11 +909,16 @@ export class PoolScene {
         this.rebuildMenuCloseups(table, this.currentBallsRef);
       }
       this.requestShadowUpdate();
+      this.suppressMotionFrames = 2;
       return res.seedCode;
     }
 
     // Reset key light position & tight shadow frustum for non-Poolrooms biomes
+    this.isNightEnv = false;
+    this.scene.environmentIntensity = 1.0;
+    this.syncAimGuideColors(table.theme.biome);
     this.keyLight.position.set(8, 17, 10);
+    this.keyLight.shadow.camera.near = 2.5;
     this.keyLight.shadow.camera.left = -13;
     this.keyLight.shadow.camera.right = 13;
     this.keyLight.shadow.camera.top = 13;
@@ -1078,6 +1133,7 @@ export class PoolScene {
     this.menuShotTimer = 0;
     this.menuShotElapsed = 0;
     this.menuShotDuration = 3.1 + Math.random() * 1.35;
+    this.suppressMotionFrames = 2;
 
     this.baseCamPos.set(shot.camPos[0], shot.camPos[1], shot.camPos[2]);
     this.targetCamPos.copy(this.baseCamPos);
@@ -1994,15 +2050,20 @@ export class PoolScene {
 
     const basinFloorMat = new THREE.MeshStandardMaterial({
       map: this.surfaceTexture,
-      roughness: theme.feltRoughness,
-      metalness: theme.surface === 'tile_wet' ? 0.14 : 0.04,
+      color: this.currentTileBaseTint,
+      roughness: Math.max(0.32, theme.feltRoughness),
+      metalness: 0.02,
+      envMapIntensity: 0.14,
     });
 
     const monolithWallMat = new THREE.MeshStandardMaterial({
       map: this.wallTexture,
-      roughness: theme.railRoughness,
-      metalness: theme.railMetalness,
+      color: this.currentTileBaseTint,
+      roughness: Math.max(0.28, theme.railRoughness),
+      metalness: 0.03,
+      envMapIntensity: 0.14,
     });
+    this.tableTileMats = [basinFloorMat, monolithWallMat];
 
     const tuckedOuter = offsetPolygon(table.outer, 0.05);
     const floorShape = new THREE.Shape();
@@ -2151,42 +2212,6 @@ export class PoolScene {
       this.tableGroup.add(
         new THREE.Mesh(hGeo, new THREE.MeshStandardMaterial({ color: '#c4a43d', roughness: 0.6 }))
       );
-    }
-
-    if (theme.biome === 'poolrooms' && theme.surface === 'tile_wet') {
-      const waterShape = new THREE.Shape();
-      table.outer.forEach((v, i) =>
-        i === 0 ? waterShape.moveTo(v.x, v.z) : waterShape.lineTo(v.x, v.z)
-      );
-      waterShape.closePath();
-      for (const h of table.holes) {
-        const hp = new THREE.Path();
-        h.forEach((v, i) => (i === 0 ? hp.moveTo(v.x, v.z) : hp.lineTo(v.x, v.z)));
-        hp.closePath();
-        waterShape.holes.push(hp);
-      }
-      for (const p of table.pockets) {
-        const dp = new THREE.Path();
-        dp.absarc(p.x, p.z, p.radius * 0.94, 0, Math.PI * 2, true);
-        waterShape.holes.push(dp);
-      }
-      const wGeo = new THREE.ShapeGeometry(waterShape, 24);
-      wGeo.rotateX(Math.PI / 2);
-      const basinWater = new THREE.Mesh(
-        wGeo,
-        new THREE.MeshPhysicalMaterial({
-          color: '#5ec4cc',
-          transparent: true,
-          opacity: 0.18,
-          roughness: 0.06,
-          metalness: 0.08,
-          clearcoat: 1,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        })
-      );
-      basinWater.position.y = 0.022;
-      this.tableGroup.add(basinWater);
     }
 
     const markerGeo = new THREE.RingGeometry(BALL_RADIUS * 0.92, BALL_RADIUS * 1.14, 28);
@@ -2608,7 +2633,7 @@ export class PoolScene {
     count: number,
     speed: number
   ): void {
-    const isWater = this.currentBiome === 'poolrooms';
+    const isWater = false;
     for (let i = 0; i < count; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color,
@@ -2681,12 +2706,19 @@ export class PoolScene {
       this.motes.position.y = Math.sin(this.elapsed * 0.35) * 0.22;
     }
 
-    // Water surface remains still; floating beach balls keep gentle buoyancy drift
+    // Water surface remains still; floating beach balls & pink swim rings keep gentle buoyancy drift
     for (const fb of this.floatingBeachBalls) {
-      fb.mesh.position.y = -2.33 + Math.sin(this.elapsed * 1.3 + fb.phase) * 0.045;
-      fb.mesh.position.x = fb.baseX + Math.cos(this.elapsed * 0.45 + fb.phase) * 0.08;
-      fb.mesh.position.z = fb.baseZ + Math.sin(this.elapsed * 0.4 + fb.phase) * 0.08;
-      fb.mesh.rotation.y += dt * 0.18;
+      const bobAmp = fb.isRing ? 0.055 : 0.075;
+      fb.mesh.position.y = fb.baseY + Math.sin(this.elapsed * 1.15 + fb.phase) * bobAmp;
+      fb.mesh.position.x = fb.baseX + Math.cos(this.elapsed * 0.4 + fb.phase) * 0.14;
+      fb.mesh.position.z = fb.baseZ + Math.sin(this.elapsed * 0.36 + fb.phase) * 0.14;
+      if (fb.isRing) {
+        fb.mesh.rotation.y += dt * 0.09;
+        fb.mesh.rotation.x = Math.sin(this.elapsed * 0.8 + fb.phase) * 0.038;
+        fb.mesh.rotation.z = Math.cos(this.elapsed * 0.72 + fb.phase) * 0.038;
+      } else {
+        fb.mesh.rotation.y += dt * 0.14;
+      }
     }
 
     if (this.flickerLamp) {
@@ -2702,7 +2734,7 @@ export class PoolScene {
       }
     }
 
-    const isWater = this.currentBiome === 'poolrooms';
+    const isWater = false;
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life += dt;
@@ -2800,7 +2832,7 @@ export class PoolScene {
         ) {
           const fb = this.floatingBeachBalls[shot.floatingBallIdx];
           lx += fb.mesh.position.x - fb.baseX;
-          ly += (fb.mesh.position.y - -2.33) * 0.85;
+          ly += (fb.mesh.position.y - fb.baseY) * 0.85;
           lz += fb.mesh.position.z - fb.baseZ;
         }
         this.currentLookAt.set(lx, ly, lz);
@@ -2859,6 +2891,7 @@ export class PoolScene {
         this.baseCamPos.copy(this.targetCamPos);
         this.currentLookAt.copy(this.targetLookAt);
         this.topUpBlend = targetTopBlend;
+        this.suppressMotionFrames = 2;
       } else {
         const lerpRate = 1 - Math.exp(-dt * (this.camMode === 'cue' ? 7 : 6));
         this.baseCamPos.lerp(this.targetCamPos, lerpRate);
@@ -2944,6 +2977,36 @@ export class PoolScene {
       this.camera.rotateZ(camSample.rollOffset * 0.45);
     }
 
+    // Measure live screen-space angular pan, zoom & roll velocity for VHS 1/60s whip-pan shutter blur
+    const focusDist = Math.max(1.0, this.camera.position.distanceTo(this.currentLookAt));
+    if (this.suppressMotionFrames > 0) {
+      this.suppressMotionFrames--;
+      this.prevCamQuat.copy(this.camera.quaternion);
+      this.prevFocusDist = focusDist;
+      this.prevCamFov = this.camera.fov;
+      this.onCameraMotion?.(dt, 0, 0, 0, 0);
+    } else if (this.onCameraMotion) {
+      this.tmpDeltaQuat.copy(this.prevCamQuat).invert().multiply(this.camera.quaternion);
+      this.tmpDeltaEuler.setFromQuaternion(this.tmpDeltaQuat, 'YXZ');
+
+      const vFovRad = Math.max(0.25, (this.camera.fov * Math.PI) / 180);
+      const hFovRad = Math.max(0.25, 2 * Math.atan(Math.tan(vFovRad * 0.5) * aspect));
+      const shutterGain = 0.34;
+
+      const rawPanX = (this.tmpDeltaEuler.y / hFovRad) * shutterGain;
+      const rawPanY = (-this.tmpDeltaEuler.x / vFovRad) * shutterGain;
+      const rawZoom =
+        (-(this.camera.fov - this.prevCamFov) / Math.max(15, this.camera.fov) -
+          (focusDist - this.prevFocusDist) / (focusDist * 2.1)) *
+        0.52;
+      const rawRoll = -this.tmpDeltaEuler.z * shutterGain;
+
+      this.prevCamQuat.copy(this.camera.quaternion);
+      this.prevFocusDist = focusDist;
+      this.prevCamFov = this.camera.fov;
+      this.onCameraMotion(dt, rawPanX, rawPanY, rawZoom, rawRoll);
+    }
+
     this.postfx.render(this.elapsed, dt);
   }
 
@@ -2973,6 +3036,7 @@ export class PoolScene {
     }
 
     const { rw, rh } = this.computeInternalResolution(w, h);
+    this.suppressMotionFrames = 2;
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(rw, rh, false);
     this.postfx.resize(rw, rh);

@@ -6,6 +6,7 @@ import { HandheldCamcorderEffect } from './handheld-camcorder';
 import type { EffectDescriptor, LifecycleEffect } from './types';
 import { VhsAnalogBlurEffect } from './vhs-analog-blur';
 import { VhsCrtMoireEffect } from './vhs-crt-moire';
+import { VhsMotionBlurEffect } from './vhs-motion-blur';
 import { VhsPauseRewindEffect } from './vhs-pause-rewind';
 import { VhsTapeSignalEffect } from './vhs-tape-signal';
 import { VhsTextGlitchEffect } from './vhs-text-glitch';
@@ -31,6 +32,7 @@ export class EffectsLibrary {
   public readonly vhsUiCompositor: VhsUiCompositorEffect;
   public readonly camcorder: HandheldCamcorderEffect;
   public readonly vhsRewind: VhsPauseRewindEffect;
+  public readonly vhsMotionBlur: VhsMotionBlurEffect;
 
   constructor(postfx: PostFXPipeline) {
     this.vhsBlur = new VhsAnalogBlurEffect(postfx);
@@ -43,6 +45,7 @@ export class EffectsLibrary {
     this.vhsUiCompositor = new VhsUiCompositorEffect(postfx, this.vhsTextGlitch);
     this.camcorder = new HandheldCamcorderEffect();
     this.vhsRewind = new VhsPauseRewindEffect(this.vhsSampler);
+    this.vhsMotionBlur = new VhsMotionBlurEffect(postfx);
 
     this.register(this.vhsBlur);
     this.register(this.vhsTapeSignal);
@@ -54,6 +57,7 @@ export class EffectsLibrary {
     this.register(this.vhsUiCompositor);
     this.register(this.camcorder);
     this.register(this.vhsRewind);
+    this.register(this.vhsMotionBlur);
   }
 
   public register(effect: LifecycleEffect): void {
@@ -77,6 +81,7 @@ export class EffectsLibrary {
     this.vhsSampler.setActive(enabled);
     this.vhsUiCompositor.setActive(enabled);
     this.camcorder.setActive(enabled);
+    this.vhsMotionBlur.setActive(enabled);
   }
 
   public setOverlayState(_isTextGlitch: boolean, isOverlayScreen: boolean): void {

@@ -160,7 +160,7 @@ export class VhsUiCompositorEffect implements LifecycleEffect {
       sig += `|ov:${id}`;
       if (id === 'overlay-menu') {
         const sel = ov.querySelector('.vcr-menu-item.selected');
-        sig += `:${sel?.id ?? ''}`;
+        sig += `:${sel?.textContent ?? ''}:${ov.textContent ?? ''}`;
       } else if (id === 'overlay-online') {
         const codeInput = document.getElementById('online-code-input') as HTMLInputElement | null;
         const focused = codeInput !== null && document.activeElement === codeInput;

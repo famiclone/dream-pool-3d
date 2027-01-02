@@ -72,8 +72,7 @@
           <h1 class="vcr-main-title">DREAM POOL 3D</h1>
           <div class="vcr-menu-list" id="main-menu-list">
             <button id="btn-play" class="vcr-menu-item selected" data-menu-idx="0">PLAY</button>
-            <button id="btn-menu-online" class="vcr-menu-item" data-menu-idx="1">ONLINE</button>
-            <button id="btn-menu-stages" class="vcr-menu-item" data-menu-idx="2">CHANNELS</button>
+            <button id="btn-menu-stages" class="vcr-menu-item" data-menu-idx="1">ROOMS</button>
           </div>
         </div>
       </div>
@@ -102,15 +101,15 @@
       <div id="overlay-online" class="overlay">
         <div class="menu-card online-card">
           <div class="stages-header">
-            <h2>ONLINE 1V1 // P2P DUEL</h2>
+            <h2>ONLINE CO-OP // P2P</h2>
             <button id="btn-close-online" class="osd-btn">[CLOSE X]</button>
           </div>
 
           <div class="online-channel-row">
-            <span class="online-label">CHANNEL</span>
+            <span class="online-label">ROOM</span>
             <div class="online-ch-picker">
               <button id="btn-online-prev-ch" class="osd-btn">◀</button>
-              <span id="online-channel-name" class="online-ch-val">CH01 CLASSIC</span>
+              <span id="online-channel-name" class="online-ch-val">RM01 CLASSIC</span>
               <button id="btn-online-next-ch" class="osd-btn">▶</button>
             </div>
           </div>
@@ -155,7 +154,7 @@
           <div class="menu-actions">
             <button id="btn-resume" class="primary-btn"><span>PLAY ▸</span></button>
             <button id="btn-pause-restart" class="secondary-btn"><span>RETRY</span></button>
-            <button id="btn-pause-stages" class="secondary-btn"><span>CHANNELS</span></button>
+            <button id="btn-pause-stages" class="secondary-btn"><span>ROOMS</span></button>
             <button id="btn-pause-menu" class="secondary-btn"><span>MENU</span></button>
           </div>
         </div>
@@ -165,7 +164,7 @@
       <div id="overlay-stages" class="overlay">
         <div class="stages-card">
           <div class="stages-header">
-            <h2 id="stages-header-title">SELECT CHANNEL // CH01–CH50</h2>
+            <h2 id="stages-header-title">SELECT ROOM // RM01–RM50</h2>
             <button id="btn-close-stages" class="osd-btn">[CLOSE X]</button>
           </div>
           <div id="stages-grid" class="stages-grid"></div>
@@ -175,11 +174,11 @@
       <!-- Stage Clear Overlay -->
       <div id="overlay-clear" class="overlay">
         <div class="result-card">
-          <div class="eyebrow" id="clear-eyebrow">CHANNEL CLEARED</div>
+          <div class="eyebrow" id="clear-eyebrow">ROOM CLEARED</div>
           <h2 id="clear-title">AREA QUIET</h2>
           <div class="result-stats" id="clear-stats"></div>
           <div class="menu-actions">
-            <button id="btn-next-stage" class="primary-btn">NEXT CH ▸</button>
+            <button id="btn-next-stage" class="primary-btn">NEXT ROOM ▸</button>
             <button id="btn-replay-stage" class="secondary-btn">REPLAY</button>
           </div>
         </div>

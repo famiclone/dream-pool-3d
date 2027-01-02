@@ -536,6 +536,64 @@ export function createBeachBallTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Procedural glossy pink PVC inflatable swim ring texture (heat-welded seams + subtle blush panels). */
+export function createPinkSwimRingTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Cross-section vinyl shading across the tube (v=0/1 outer equator, v=0.5 inner hole equator)
+  const tubeGrad = ctx.createLinearGradient(0, 0, 0, h);
+  tubeGrad.addColorStop(0.0, '#e35d8d');
+  tubeGrad.addColorStop(0.24, '#ff96bc');
+  tubeGrad.addColorStop(0.5, '#de5888');
+  tubeGrad.addColorStop(0.76, '#ff92b9');
+  tubeGrad.addColorStop(1.0, '#e35d8d');
+  ctx.fillStyle = tubeGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle pastel-blush alternating vinyl segments around the ring circumference
+  const segs = 8;
+  const sw = w / segs;
+  ctx.fillStyle = 'rgba(255, 228, 238, 0.22)';
+  for (let i = 0; i < segs; i += 2) {
+    ctx.fillRect(i * sw, 0, sw, h);
+  }
+
+  // Heat-welded PVC outer & inner seam ridges + inner radial crimp wrinkles
+  ctx.fillStyle = 'rgba(184, 54, 102, 0.55)';
+  ctx.fillRect(0, 0, w, 3);
+  ctx.fillRect(0, h - 3, w, 3);
+  ctx.fillRect(0, h * 0.5 - 2, w, 4);
+
+  ctx.strokeStyle = 'rgba(196, 62, 110, 0.28)';
+  ctx.lineWidth = 1.5;
+  for (let x = 4; x < w; x += 8) {
+    ctx.beginPath();
+    ctx.moveTo(x, h * 0.5 - 9);
+    ctx.lineTo(x, h * 0.5 + 9);
+    ctx.stroke();
+  }
+
+  // Tiny translucent vinyl inflation valve cap on the upper tube face
+  ctx.beginPath();
+  ctx.arc(44, h * 0.25, 5.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 238, 245, 0.78)';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(190, 68, 112, 0.65)';
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /** Procedural circular drain grate texture (water drain slots / HVAC louvers / storm grate). */
 export function createDrainGrateTexture(biome: BiomeId): THREE.CanvasTexture {
   const size = 256;
@@ -686,17 +744,6 @@ export function createEnvTexture(
   bg.addColorStop(1, '#26292c');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
-
-  ctx.fillStyle = theme?.lightColor ?? '#ffffff';
-  ctx.globalAlpha = 0.85;
-  for (const s of [
-    { x: 110, y: 38, rw: 140, rh: 18 },
-    { x: 340, y: 46, rw: 130, rh: 16 },
-    { x: 240, y: 84, rw: 200, rh: 12 },
-  ]) {
-    ctx.fillRect(s.x - s.rw / 2, s.y - s.rh / 2, s.rw, s.rh);
-  }
-  ctx.globalAlpha = 1;
 
   const equirect = new THREE.CanvasTexture(canvas);
   equirect.mapping = THREE.EquirectangularReflectionMapping;

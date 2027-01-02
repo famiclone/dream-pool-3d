@@ -56,11 +56,13 @@ export class LunarPoolGame {
 
   private phase: GamePhase = 'menu';
   private paused = false;
+  private mainMenuPage: 'root' | 'play' | 'multiplayer' = 'root';
   private mainMenuIdx = 0;
   private stageIndex = 0;
   private unlockedCount = 1;
   private playerCamMode: CameraMode = 'orbit';
   private autoOpponentTopActive = false;
+  private localCoopActive = false;
   private table: TableDef = TABLES[0];
   private balls: BallState[] = [];
 
@@ -156,9 +158,8 @@ export class LunarPoolGame {
   private elOsdP2Score = document.getElementById('osd-p2-score')!;
 
   private elOverlayMenu = document.getElementById('overlay-menu')!;
-  private elMainMenuItems = Array.from(
-    document.querySelectorAll<HTMLButtonElement>('#main-menu-list .vcr-menu-item')
-  );
+  private elMainMenuList = document.getElementById('main-menu-list')!;
+  private elMainMenuItems: HTMLButtonElement[] = [];
   private elOverlayShop = document.getElementById('overlay-shop')!;
   private elShopTitle = document.getElementById('shop-title')!;
   private elShopPayout = document.getElementById('shop-payout')!;
@@ -195,6 +196,10 @@ export class LunarPoolGame {
     this.effects = new EffectsLibrary(this.scene.postfx);
     this.scene.onMenuCameraCut = () => {
       this.effects.vhsSampler.triggerOneShot('ambient', 0.16, 0.55, 0.48);
+      this.effects.vhsMotionBlur.reset();
+    };
+    this.scene.onCameraMotion = (dt, panX, panY, zoom, roll) => {
+      this.effects.vhsMotionBlur.ingestCameraVelocity(dt, panX, panY, zoom, roll);
     };
     this.effects.camcorder.bindDOM();
     this.unlockedCount = this.loadUnlockedCount();
@@ -263,7 +268,7 @@ export class LunarPoolGame {
   }
 
   private isMyTurn(): boolean {
-    if (this.rogue.active) return true;
+    if (this.rogue.active || this.localCoopActive) return true;
     if (!this.onlineMatchActive) {
       // Singleplayer 1v1: Human is P1, AI is P2
       return this.onlineTurn === 1;
@@ -643,6 +648,9 @@ export class LunarPoolGame {
     const inHud = phase !== 'menu' && phase !== 'roguelike_shop';
     this.elOsdStatus.classList.toggle('hidden', !inHud);
 
+    if (phase === 'menu') {
+      this.setMainMenuPage('root', 0);
+    }
     this.elOverlayMenu.classList.toggle('visible', phase === 'menu');
     this.elOverlayShop.classList.toggle('visible', phase === 'roguelike_shop');
     this.elOverlayClear.classList.toggle('visible', phase === 'stage_clear');
@@ -672,8 +680,10 @@ export class LunarPoolGame {
       this.elPauseSubtitle.textContent = this.rogue.active
         ? `ROGUELIKE • ANTE ${this.rogue.ante} (${this.rogue.getBlindLabel()})`
         : this.onlineMatchActive
-          ? `ONLINE 1V1 • ROOM ${this.mp.roomCode}`
-          : `${this.table.zoneCode} • ${this.table.name}`;
+          ? `ONLINE CO-OP • ROOM ${this.mp.roomCode}`
+          : this.localCoopActive
+            ? `LOCAL CO-OP • ${this.table.name}`
+            : `${this.table.zoneCode} • ${this.table.name}`;
       this.elBtnPauseRestart.classList.toggle('hidden', this.onlineMatchActive);
       this.elBtnPauseStages.classList.toggle(
         'hidden',
@@ -882,7 +892,7 @@ export class LunarPoolGame {
 
   private refreshOnlineLobbyUI(): void {
     const t = TABLES[this.onlineLobbyStageIdx];
-    this.elOnlineChannelName.textContent = `CH${String(this.onlineLobbyStageIdx + 1).padStart(
+    this.elOnlineChannelName.textContent = `RM${String(this.onlineLobbyStageIdx + 1).padStart(
       2,
       '0'
     )} ${t.name}`;
@@ -908,6 +918,7 @@ export class LunarPoolGame {
 
   private startOnlineMatch(stageIdx: number, seed: number, startingTurn: PlayerNum): void {
     this.rogue.active = false;
+    this.localCoopActive = false;
     this.elOverlayOnline.classList.remove('visible');
     this.elOverlayStages.classList.remove('visible');
     this.elOverlayClear.classList.remove('visible');
@@ -1104,17 +1115,17 @@ export class LunarPoolGame {
 
     this.elClearEyebrow.textContent = tiebreakWin
       ? `ONLINE 1V1 • FINAL BALL TIEBREAK`
-      : `ONLINE 1V1 • CH${String(this.stageIndex + 1).padStart(2, '0')} CLEARED`;
+      : `ONLINE 1V1 • RM${String(this.stageIndex + 1).padStart(2, '0')} CLEARED`;
     this.elClearTitle.textContent = didIWin ? 'YOU WIN' : `P${winner} WINS`;
-    this.elBtnNextStage.textContent = 'NEXT CH ▸';
+    this.elBtnNextStage.textContent = 'NEXT ROOM ▸';
     this.elBtnReplayStage.textContent = 'REMATCH';
     this.elClearStats.innerHTML = `
       <div class="result-stat"><span class="label">P1 BALLS</span><span class="value">${this.p1Balls}</span></div>
       <div class="result-stat"><span class="label">P2 BALLS</span><span class="value">${this.p2Balls}</span></div>
-      <div class="result-stat"><span class="label">CHANNEL</span><span class="value">CH${String(
+      <div class="result-stat"><span class="label">ROOM</span><span class="value">RM${String(
         this.stageIndex + 1
       ).padStart(2, '0')} ${this.table.name}</span></div>
-      <div class="result-stat"><span class="label">ROOM</span><span class="value">${this.mp.roomCode || 'P2P'}</span></div>
+      <div class="result-stat"><span class="label">CODE</span><span class="value">${this.mp.roomCode || 'P2P'}</span></div>
     `;
     this.setPhase('stage_clear');
     this.updateHUD();
@@ -1152,7 +1163,7 @@ export class LunarPoolGame {
   }
 
   private buildStagePicker(): void {
-    this.elStagesHeaderTitle.textContent = `SELECT CHANNEL // ${String(
+    this.elStagesHeaderTitle.textContent = `SELECT ROOM // ${String(
       this.unlockedCount
     ).padStart(2, '0')}/${TABLES.length}`;
     this.elStagesGrid.innerHTML = '';
@@ -1164,15 +1175,15 @@ export class LunarPoolGame {
       btn.disabled = !unlocked;
       btn.innerHTML = unlocked
         ? `
-          <span class="num">CH${String(i + 1).padStart(2, '0')}</span>
+          <span class="num">RM${String(i + 1).padStart(2, '0')}</span>
           ${tableToSvg(t)}
           <span class="name">${t.name}</span>
           <span class="zone">${t.theme.surfaceLabel}</span>
         `
         : `
-          <span class="num">CH${String(i + 1).padStart(2, '0')}</span>
+          <span class="num">RM${String(i + 1).padStart(2, '0')}</span>
           <span class="name">LOCKED</span>
-          <span class="zone">CLEAR CH${String(i).padStart(2, '0')}</span>
+          <span class="zone">CLEAR RM${String(i).padStart(2, '0')}</span>
         `;
       if (unlocked) {
         btn.addEventListener('click', () => {
@@ -1182,6 +1193,9 @@ export class LunarPoolGame {
           if (this.onlineMatchActive) {
             this.mp.disconnect(true);
             this.onlineMatchActive = false;
+          }
+          if (this.phase === 'menu') {
+            this.localCoopActive = false;
           }
           this.rogue.active = false;
           this.elBtnReplayStage.textContent = 'REMATCH';
@@ -1457,7 +1471,7 @@ export class LunarPoolGame {
       return;
     }
 
-    // Singleplayer 1v1 (P1 Human vs P2 AI)
+    // Local Co-Op (P1 Human vs P2 Human on same device) & Singleplayer (P1 Human vs P2 AI)
     if (remaining === 0) {
       const tiebreakWin = this.p1Balls === this.p2Balls;
       const winner: PlayerNum =
@@ -1467,16 +1481,32 @@ export class LunarPoolGame {
             ? 2
             : this.activeShooter;
 
+      const p2Label = this.localCoopActive ? 'P2 BALLS' : 'P2 AI BALLS';
       const statsHtml = `
         <div class="result-stat"><span class="label">P1 BALLS</span><span class="value">${this.p1Balls}</span></div>
-        <div class="result-stat"><span class="label">P2 AI BALLS</span><span class="value">${this.p2Balls}</span></div>
-        <div class="result-stat"><span class="label">CHANNEL</span><span class="value">CH${String(
+        <div class="result-stat"><span class="label">${p2Label}</span><span class="value">${this.p2Balls}</span></div>
+        <div class="result-stat"><span class="label">ROOM</span><span class="value">RM${String(
           this.stageIndex + 1
         ).padStart(2, '0')} ${this.table.name}</span></div>
         <div class="result-stat"><span class="label">TOTAL SHOTS</span><span class="value">${this.shots}</span></div>
       `;
 
-      if (winner === 1) {
+      if (this.localCoopActive) {
+        this.audio.playStageClear();
+        this.effects.triggerStageClear();
+        this.unlockNextChannelAfterWin(this.stageIndex);
+        const isLast = this.stageIndex === TABLES.length - 1;
+        this.elClearEyebrow.textContent = tiebreakWin
+          ? 'LOCAL CO-OP • FINAL BALL TIEBREAK'
+          : isLast
+            ? `LOCAL CO-OP • ALL ${TABLES.length} ROOMS CLEARED`
+            : `LOCAL CO-OP • RM${String(this.stageIndex + 1).padStart(2, '0')} CLEARED`;
+        this.elClearTitle.textContent = `P${winner} WINS`;
+        this.elBtnNextStage.textContent = isLast ? 'RESTART TAPE' : 'NEXT ROOM ▸';
+        this.elBtnReplayStage.textContent = 'REMATCH';
+        this.elClearStats.innerHTML = statsHtml;
+        this.setPhase('stage_clear');
+      } else if (winner === 1) {
         this.audio.playStageClear();
         this.effects.triggerStageClear();
         this.unlockNextChannelAfterWin(this.stageIndex);
@@ -1484,10 +1514,10 @@ export class LunarPoolGame {
         this.elClearEyebrow.textContent = tiebreakWin
           ? '1V1 VS AI • FINAL BALL TIEBREAK'
           : isLast
-            ? `ALL ${TABLES.length} CHANNELS CLEARED`
+            ? `ALL ${TABLES.length} ROOMS CLEARED`
             : `${this.table.zoneCode} • CLEARED`;
         this.elClearTitle.textContent = 'YOU WIN';
-        this.elBtnNextStage.textContent = isLast ? 'RESTART TAPE' : 'NEXT CH ▸';
+        this.elBtnNextStage.textContent = isLast ? 'RESTART TAPE' : 'NEXT ROOM ▸';
         this.elBtnReplayStage.textContent = 'REMATCH';
         this.elClearStats.innerHTML = statsHtml;
         this.setPhase('stage_clear');
@@ -1496,7 +1526,7 @@ export class LunarPoolGame {
         this.effects.triggerGameOverGlitch();
         this.elGameoverEyebrow.textContent = tiebreakWin
           ? '1V1 VS AI • FINAL BALL TIEBREAK'
-          : `1V1 VS AI • CH${String(this.stageIndex + 1).padStart(2, '0')}`;
+          : `1V1 VS AI • RM${String(this.stageIndex + 1).padStart(2, '0')}`;
         this.elGameoverTitle.textContent = 'P2 WINS';
         this.elGameoverStats.innerHTML = statsHtml;
         this.setPhase('game_over');
@@ -1509,6 +1539,35 @@ export class LunarPoolGame {
     this.onlineTurn = pocketedCount > 0 ? this.activeShooter : this.activeShooter === 1 ? 2 : 1;
     this.setPhase('aiming');
     this.updateHUD();
+  }
+
+  private setMainMenuPage(page: 'root' | 'play' | 'multiplayer', initialIdx = 0): void {
+    this.mainMenuPage = page;
+    const labels =
+      page === 'root'
+        ? ['PLAY', 'ROOMS']
+        : page === 'play'
+          ? ['SINGLEPLAYER', 'MULTIPLAYER', 'BACK']
+          : ['ONLINE CO-OP', 'LOCAL CO-OP', 'BACK'];
+
+    this.elMainMenuList.innerHTML = '';
+    this.elMainMenuItems = labels.map((label, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'vcr-menu-item';
+      btn.dataset.menuIdx = String(idx);
+      btn.textContent = label;
+      btn.addEventListener('pointerenter', () => {
+        this.setMainMenuSelection(idx, true);
+      });
+      btn.addEventListener('click', () => {
+        this.setMainMenuSelection(idx, false);
+        this.activateMainMenuItem(idx);
+      });
+      this.elMainMenuList.appendChild(btn);
+      return btn;
+    });
+    this.mainMenuIdx = -1;
+    this.setMainMenuSelection(initialIdx, false);
   }
 
   private setMainMenuSelection(idx: number, playSound = false): void {
@@ -1525,22 +1584,53 @@ export class LunarPoolGame {
     });
   }
 
+  private startLocalMatch(localCoop: boolean): void {
+    if (this.onlineMatchActive) {
+      this.mp.disconnect(true);
+      this.onlineMatchActive = false;
+    }
+    this.rogue.active = false;
+    this.localCoopActive = localCoop;
+    this.peerDisconnectedInMatch = false;
+    this.elBtnReplayStage.textContent = 'REMATCH';
+    const resumeIdx = Math.min(this.unlockedCount - 1, TABLES.length - 1);
+    this.loadStage(resumeIdx, false);
+  }
+
   private activateMainMenuItem(idx: number): void {
     this.audio.unlock();
     this.audio.playMenuTransition();
+
+    if (this.mainMenuPage === 'root') {
+      if (idx === 0) {
+        this.setMainMenuPage('play', 0);
+      } else if (idx === 1) {
+        this.elOverlayStages.classList.add('visible');
+      }
+      return;
+    }
+
+    if (this.mainMenuPage === 'play') {
+      if (idx === 0) {
+        this.startLocalMatch(false);
+      } else if (idx === 1) {
+        this.setMainMenuPage('multiplayer', 0);
+      } else {
+        this.setMainMenuPage('root', 0);
+      }
+      return;
+    }
+
+    // this.mainMenuPage === 'multiplayer'
     if (idx === 0) {
       this.rogue.active = false;
-      this.onlineMatchActive = false;
-      this.peerDisconnectedInMatch = false;
-      this.elBtnReplayStage.textContent = 'REMATCH';
-      const resumeIdx = Math.min(this.unlockedCount - 1, TABLES.length - 1);
-      this.loadStage(resumeIdx, false);
-    } else if (idx === 1) {
-      this.rogue.active = false;
+      this.localCoopActive = false;
       this.refreshOnlineLobbyUI();
       this.elOverlayOnline.classList.add('visible');
-    } else if (idx === 2) {
-      this.elOverlayStages.classList.add('visible');
+    } else if (idx === 1) {
+      this.startLocalMatch(true);
+    } else {
+      this.setMainMenuPage('play', 1);
     }
   }
 
@@ -1552,15 +1642,7 @@ export class LunarPoolGame {
   }
 
   private bindUI(canvas: HTMLCanvasElement): void {
-    this.elMainMenuItems.forEach((btn, idx) => {
-      btn.addEventListener('pointerenter', () => {
-        this.setMainMenuSelection(idx, true);
-      });
-      btn.addEventListener('click', () => {
-        this.setMainMenuSelection(idx, false);
-        this.activateMainMenuItem(idx);
-      });
-    });
+    this.setMainMenuPage(this.mainMenuPage, 0);
 
     document.getElementById('btn-close-stages')!.addEventListener('click', () => {
       this.audio.unlock();
@@ -1732,7 +1814,16 @@ export class LunarPoolGame {
       if (this.rogue.active) {
         this.startRoguelikeRun();
       } else {
+        if (this.localCoopActive) {
+        const starter = this.nextStarter === 1 ? 2 : 1;
+        this.nextStarter = starter;
         this.loadStage(this.stageIndex, false);
+        this.onlineTurn = starter;
+        this.activeShooter = starter;
+        this.updateHUD();
+        return;
+      }
+      this.loadStage(this.stageIndex, false);
       }
     });
     document.getElementById('btn-pause-stages')!.addEventListener('click', () => {
@@ -1749,6 +1840,7 @@ export class LunarPoolGame {
         return;
       }
       this.rogue.active = false;
+      this.localCoopActive = false;
       this.scene.syncRoguelike3D(false, [], [], [], false);
       this.setPaused(false);
       this.setPhase('menu');
@@ -1780,7 +1872,17 @@ export class LunarPoolGame {
         return;
       }
       const next = this.stageIndex + 1;
-      this.loadStage(next >= TABLES.length ? 0 : next, false);
+      const nextStageIdx = next >= TABLES.length ? 0 : next;
+      if (this.localCoopActive) {
+        const starter = this.nextStarter === 1 ? 2 : 1;
+        this.nextStarter = starter;
+        this.loadStage(nextStageIdx, false);
+        this.onlineTurn = starter;
+        this.activeShooter = starter;
+        this.updateHUD();
+        return;
+      }
+      this.loadStage(nextStageIdx, false);
     });
 
     document.getElementById('btn-replay-stage')!.addEventListener('click', () => {
@@ -1807,6 +1909,15 @@ export class LunarPoolGame {
         }
         return;
       }
+      if (this.localCoopActive) {
+        const starter = this.nextStarter === 1 ? 2 : 1;
+        this.nextStarter = starter;
+        this.loadStage(this.stageIndex, false);
+        this.onlineTurn = starter;
+        this.activeShooter = starter;
+        this.updateHUD();
+        return;
+      }
       this.loadStage(this.stageIndex, false);
     });
 
@@ -1816,7 +1927,16 @@ export class LunarPoolGame {
       if (this.rogue.active) {
         this.startRoguelikeRun();
       } else {
+        if (this.localCoopActive) {
+        const starter = this.nextStarter === 1 ? 2 : 1;
+        this.nextStarter = starter;
         this.loadStage(this.stageIndex, false);
+        this.onlineTurn = starter;
+        this.activeShooter = starter;
+        this.updateHUD();
+        return;
+      }
+      this.loadStage(this.stageIndex, false);
       }
     });
 
@@ -1824,6 +1944,7 @@ export class LunarPoolGame {
       this.audio.unlock();
       this.audio.playMenuTransition();
       this.rogue.active = false;
+      this.localCoopActive = false;
       this.scene.syncRoguelike3D(false, [], [], [], false);
       this.setPhase('menu');
     });
@@ -2299,7 +2420,16 @@ export class LunarPoolGame {
         if (this.rogue.active) {
           this.startRoguelikeRun();
         } else {
-          this.loadStage(this.stageIndex, false);
+          if (this.localCoopActive) {
+        const starter = this.nextStarter === 1 ? 2 : 1;
+        this.nextStarter = starter;
+        this.loadStage(this.stageIndex, false);
+        this.onlineTurn = starter;
+        this.activeShooter = starter;
+        this.updateHUD();
+        return;
+      }
+      this.loadStage(this.stageIndex, false);
         }
       } else if (
         code === 'KeyM' &&
@@ -2379,6 +2509,14 @@ export class LunarPoolGame {
       this.audio.playMenuTransition();
       this.elOverlayStages.classList.remove('visible');
       this.updateTouchControlsHUD();
+    } else if (this.phase === 'menu') {
+      if (this.mainMenuPage === 'multiplayer') {
+        this.audio.playMenuTransition();
+        this.setMainMenuPage('play', 1);
+      } else if (this.mainMenuPage === 'play') {
+        this.audio.playMenuTransition();
+        this.setMainMenuPage('root', 0);
+      }
     } else if (this.onlineMatchActive && this.peerDisconnectedInMatch) {
       this.audio.playMenuTransition();
       this.leaveOnlineToMenu();
@@ -2395,7 +2533,6 @@ export class LunarPoolGame {
       this.setPhase('aiming');
       this.updateHUD();
     } else if (
-      this.phase !== 'menu' &&
       this.phase !== 'roguelike_shop' &&
       this.phase !== 'stage_clear' &&
       this.phase !== 'game_over' &&
@@ -2512,8 +2649,14 @@ export class LunarPoolGame {
       } else if (gp.navDown) {
         this.setMainMenuSelection(this.mainMenuIdx + 1, true);
       }
-      if (gp.southJustPressed || gp.eastJustPressed || gp.startJustPressed) {
+      if (gp.southJustPressed || gp.startJustPressed) {
         this.activateMainMenuItem(this.mainMenuIdx);
+      } else if (gp.eastJustPressed) {
+        if (this.mainMenuPage !== 'root') {
+          this.handleBackOrCancelAction();
+        } else {
+          this.activateMainMenuItem(this.mainMenuIdx);
+        }
       }
       return;
     }
@@ -2756,8 +2899,8 @@ export class LunarPoolGame {
       }
     }
 
-    // Drive Player 2 AI cue aiming, charging & shot release in singleplayer 1v1 (disabled in Roguelike)
-    if (!this.rogue.active && !this.onlineMatchActive && this.onlineTurn === 2) {
+    // Drive Player 2 AI cue aiming, charging & shot release in singleplayer 1v1 (disabled in Roguelike & Local Co-Op)
+    if (!this.rogue.active && !this.onlineMatchActive && !this.localCoopActive && this.onlineTurn === 2) {
       if (this.phase === 'aiming' && !this.ai.isActive()) {
         this.ai.beginTurn(this.balls, this.table, this.friction, this.stageIndex, this.aimDir);
       }
@@ -2889,7 +3032,9 @@ export class LunarPoolGame {
                 });
               }
               const nextCombo = this.combo + this.shotPocketed.length;
-              this.effects.camcorder.triggerActionZoom(0.18, 0.85);
+              if (Math.random() < 0.25) {
+                this.effects.camcorder.triggerActionZoom(0.18, 0.85);
+              }
               this.audio.playPocket(nextCombo);
             }
           },

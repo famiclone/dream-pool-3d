@@ -152,7 +152,7 @@ export interface ShotOutcome {
 }
 
 export interface MenuCloseupShot {
-  kind: 'ball' | 'beach_ball' | 'drain' | 'stairs' | 'passage';
+  kind: 'ball' | 'beach_ball' | 'swim_ring' | 'drain' | 'stairs' | 'passage';
   camPos: [number, number, number];
   lookAt: [number, number, number];
   fov: number;
